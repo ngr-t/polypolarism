@@ -2501,11 +2501,11 @@ class TestCumulativeStrictDtypes:
             ("cum_prod", Decimal(10, 2)),
             ("cum_prod", ListT(Int64())),
             ("cum_prod", Null()),
-            ("cum_min", Utf8()),
+            pytest.param("cum_min", Utf8(), marks=pytest.mark.polars1),
             ("cum_min", ListT(Int64())),
             ("cum_min", Struct({"x": Int64()})),
             ("cum_min", Null()),
-            ("cum_max", Utf8()),
+            pytest.param("cum_max", Utf8(), marks=pytest.mark.polars1),
             ("cum_max", Struct({"x": Int64()})),
         ],
         ids=lambda p: str(p),
@@ -3309,10 +3309,10 @@ class TestNumericElementwiseStrictDtypes:
         [
             # round/floor/ceil are int-identity and Decimal-preserving
             # (probed: round(1) on Decimal(10, 2) keeps precision AND scale).
-            ("round(1)", Decimal(10, 2)),
+            pytest.param("round(1)", Decimal(10, 2), marks=pytest.mark.polars1),
             ("round(1)", Float32()),
             ("round(1)", UInt128()),
-            ("floor()", Decimal(10, 2)),
+            pytest.param("floor()", Decimal(10, 2), marks=pytest.mark.polars1),
             ("ceil()", Int64()),
             # clip accepts everything physically numeric.
             ("clip(0, 1)", Date()),
@@ -7284,8 +7284,8 @@ class TestDecimalArithmetic:
             # the one asymmetric Boolean cell that works
             ("pl.col('b') / pl.col('d')", Float64()),
             # string concat stringifies the Decimal
-            ("pl.col('d') + pl.col('s')", Utf8()),
-            ("pl.col('s') + pl.col('d')", Utf8()),
+            pytest.param("pl.col('d') + pl.col('s')", Utf8(), marks=pytest.mark.polars1),
+            pytest.param("pl.col('s') + pl.col('d')", Utf8(), marks=pytest.mark.polars1),
             # Null literal: all-null output, dtype still widens (probed)
             ("pl.col('d') + None", Nullable(Decimal(38, 2))),
             ("pl.col('d') - None", Nullable(Decimal(38, 2))),
@@ -7305,19 +7305,19 @@ class TestDecimalArithmetic:
         "expr",
         [
             # Decimal x Decimal: // % ** raise InvalidOperationError
-            "pl.col('d') // pl.col('d2')",
-            "pl.col('d') % pl.col('d2')",
+            pytest.param("pl.col('d') // pl.col('d2')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % pl.col('d2')", marks=pytest.mark.polars1),
             "pl.col('d') ** pl.col('d2')",
-            "pl.col('d') // pl.col('d4')",
+            pytest.param("pl.col('d') // pl.col('d4')", marks=pytest.mark.polars1),
             # Decimal x int: // % ** error in either order
-            "pl.col('d') // pl.col('i')",
-            "pl.col('i') // pl.col('d')",
-            "pl.col('d') % pl.col('i')",
-            "pl.col('i') % pl.col('d')",
+            pytest.param("pl.col('d') // pl.col('i')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('i') // pl.col('d')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % pl.col('i')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('i') % pl.col('d')", marks=pytest.mark.polars1),
             "pl.col('d') ** pl.col('i')",
             "pl.col('i') ** pl.col('d')",
-            "pl.col('d') // 2",
-            "pl.col('d') % 2",
+            pytest.param("pl.col('d') // 2", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % 2", marks=pytest.mark.polars1),
             "pl.col('d') ** 2",
             # ** is the only float partner cell that errors
             "pl.col('d') ** pl.col('f')",
@@ -7347,8 +7347,8 @@ class TestDecimalArithmetic:
             "pl.col('d') - pl.col('tm')",
             "pl.col('tm') + pl.col('d')",
             # Null literal partner only supports + - * /
-            "pl.col('d') // None",
-            "pl.col('d') % None",
+            pytest.param("pl.col('d') // None", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % None", marks=pytest.mark.polars1),
             "pl.col('d') ** None",
         ],
     )
@@ -7384,6 +7384,7 @@ class TestDecimalArithmetic:
         assert len(analyzer.errors) == 1, analyzer.errors
         assert "pple-incompatible-operands" in analyzer.errors[0]
 
+    @pytest.mark.polars1  # Decimal // Decimal is valid on polars 2.x
     def test_error_message_names_dtypes_and_op(self):
         analyzer = _run_body(self._frame(), "out = df.select(r=pl.col('d') // pl.col('d2'))")
         assert "Decimal(10, 2) // Decimal(10, 2)" in analyzer.errors[0]

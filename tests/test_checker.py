@@ -3087,6 +3087,7 @@ class TestIssue52DecimalArithmeticEndToEnd:
         assert len(results) == 1
         assert results[0].passed is True, results[0].errors
 
+    @pytest.mark.polars1  # Decimal // Decimal is valid on polars 2.x
     def test_decimal_floordiv_flags_incompatible_operands(self):
         source = self.HEADER + textwrap.dedent(
             """

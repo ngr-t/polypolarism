@@ -426,3 +426,74 @@ class TestCast2x:
         assert any(e.startswith("[pple-invalid-cast]") for e in on_2x.errors), on_2x.errors
         on_1x = _analyze(f"c: {source}", body, polars=POLARS_1_X)
         assert not any("pple-invalid-cast" in e for e in on_1x.errors), on_1x.errors
+
+
+# ---------------------------------------------------------------------------
+# Decimal: rounding widens precision, // and % become valid, String + Decimal errors
+# ---------------------------------------------------------------------------
+class TestDecimal2x:
+    @pytest.mark.parametrize(
+        ("dtype", "expr", "expected_2x"),
+        [
+            ("pl.Decimal(10, 2)", 'pl.col("c").round(1)', "Decimal(11, 2)"),
+            ("pl.Decimal(10, 2)", 'pl.col("c").round()', "Decimal(11, 2)"),
+            ("pl.Decimal(10, 2)", 'pl.col("c").round(3)', "Decimal(10, 2)"),
+            ("pl.Decimal(10, 2)", 'pl.col("c").floor()', "Decimal(11, 2)"),
+            ("pl.Decimal(10, 0)", 'pl.col("c").ceil()', "Decimal(10, 0)"),
+            ("pl.Decimal(38, 2)", 'pl.col("c").round(0)', "Decimal(38, 2)"),
+        ],
+    )
+    def test_rounding_precision(self, dtype: str, expr: str, expected_2x: str) -> None:
+        body = f"return df.select({expr})"
+        assert _dtypes(_analyze(f"c: {dtype}", body, polars=POLARS_2_X)) == {"c": expected_2x}
+        on_1x = _dtypes(_analyze(f"c: {dtype}", body, polars=POLARS_1_X))
+        assert on_1x == {"c": dtype.removeprefix("pl.")}
+
+    @pytest.mark.parametrize(
+        ("expr", "expected_2x"),
+        [
+            ('pl.col("c") // pl.col("e")', "Decimal(38, 3)"),
+            ('pl.col("c") % 2', "Decimal(38, 2)"),
+            ('pl.col("i") // pl.col("c")', "Decimal(38, 2)"),
+        ],
+    )
+    def test_floordiv_mod(self, expr: str, expected_2x: str) -> None:
+        fields = "c: pl.Decimal(10, 2)\ne: pl.Decimal(12, 3)\ni: pl.Int64"
+        body = f"return df.select(x={expr})"
+        assert _dtypes(_analyze(fields, body, polars=POLARS_2_X)) == {"x": expected_2x}
+        assert _analyze(fields, body, polars=POLARS_1_X).errors
+
+    def test_string_plus_decimal(self) -> None:
+        fields = "c: pl.Decimal(10, 2)\ns: pl.Utf8"
+        body = 'return df.select(x=pl.col("s") + pl.col("c"))'
+        assert _analyze(fields, body, polars=POLARS_2_X).errors
+        assert _dtypes(_analyze(fields, body, polars=POLARS_1_X)) == {"x": "Utf8"}
+
+
+class TestCumMinMaxStrings:
+    @pytest.mark.parametrize("method", ["cum_max", "cum_min"])
+    @pytest.mark.parametrize(("dtype", "expected"), [("pl.Utf8", "Utf8"), ("pl.Binary", "Binary")])
+    def test_accepted_on_2x_only(self, method: str, dtype: str, expected: str) -> None:
+        body = f'return df.select(pl.col("c").{method}())'
+        assert _dtypes(_analyze(f"c: {dtype}", body, polars=POLARS_2_X)) == {"c": expected}
+        assert _analyze(f"c: {dtype}", body, polars=POLARS_1_X).errors
+
+
+class TestBoolIntLogic:
+    @pytest.mark.parametrize(
+        "expr",
+        ['pl.col("b") & pl.col("i")', 'pl.col("i") | pl.lit(True)', 'pl.col("b") ^ pl.col("u")'],
+    )
+    def test_rejected_on_2x_only(self, expr: str) -> None:
+        fields = "b: pl.Boolean\ni: pl.Int64\nu: pl.UInt8"
+        body = f"return df.select(x={expr})"
+        assert any(
+            e.startswith("[pple-incompatible-operands]")
+            for e in _analyze(fields, body, polars=POLARS_2_X).errors
+        )
+        assert _analyze(fields, body, polars=POLARS_1_X).errors == []
+
+    def test_bool_bool_and_int_int_ok(self) -> None:
+        fields = "b: pl.Boolean\ni: pl.Int64"
+        body = 'return df.select(x=pl.col("b") & pl.col("b"), y=pl.col("i") & pl.col("i"))'
+        assert _dtypes(_analyze(fields, body, polars=POLARS_2_X)) == {"x": "Boolean", "y": "Int64"}

@@ -692,6 +692,8 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
             # scale is max(ls, rs). Probed: ``*`` does NOT add scales and
             # ``/`` stays Decimal (polars rescales: 1.00 / 3.00 -> 0.33).
             return Decimal(38, max(left.scale, right.scale))
+        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_floordiv_mod:
+            return Decimal(38, max(left.scale, right.scale))  # probed 2.1.0
         return _ARITH_INVALID  # // % ** raise InvalidOperationError
     if isinstance(left, Decimal):
         dec, other, dec_is_left = left, right, True
@@ -711,6 +713,8 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
         # caller wrap the result in Nullable.
         if isinstance(op, _DECIMAL_KEEPING_OPS):
             return Decimal(38, dec.scale)
+        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_floordiv_mod:
+            return Decimal(38, dec.scale)  # probed 2.1.0, both orders
         return _ARITH_INVALID
     if isinstance(other, Boolean):
         # Asymmetric (probed): ``Boolean / Decimal`` -> Float64; every
@@ -720,8 +724,11 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
             return Float64()
         return _ARITH_INVALID
     if isinstance(other, Utf8):
-        # ``+`` stringifies the Decimal and concatenates; all else errors.
-        return Utf8() if isinstance(op, ast.Add) else _ARITH_INVALID
+        # ``+`` stringifies the Decimal and concatenates on polars 1.x; all
+        # else errors (polars 2.x rejects ``+`` too — probed 2.1.0).
+        if isinstance(op, ast.Add) and not polars_profile().decimal_floordiv_mod:
+            return Utf8()
+        return _ARITH_INVALID
     if isinstance(other, (Date, Datetime, Time, Duration, Categorical, Enum, ListT)):
         return _ARITH_INVALID  # probed: all seven operators, both orders
     # Unknown, Struct, Binary, ... — unprobed: silent legacy fallback.
@@ -3633,8 +3640,15 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             Enum,
             Null,
         ),
-        "cum_min": (Utf8, ListT, Array, Struct, Null),
-        "cum_max": (Utf8, ListT, Array, Struct, Null),
+        # Binary probed on 1.44.2 (InvalidOperationError).
+        "cum_min": (Utf8, Binary, ListT, Array, Struct, Null),
+        "cum_max": (Utf8, Binary, ListT, Array, Struct, Null),
+    }
+    # polars 2.x (probed 2.1.0): cum_min / cum_max accept String and Binary.
+    _CUM_INVALID_RECEIVERS_2X: dict[str, tuple[type[DataType], ...]] = {
+        **_CUM_INVALID_RECEIVERS,
+        "cum_min": (ListT, Array, Struct, Null),
+        "cum_max": (ListT, Array, Struct, Null),
     }
 
     # Probed-valid non-preserving cells. cum_sum upcasts narrow ints to
@@ -4001,6 +4015,27 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             left_inner = left_type.inner if isinstance(left_type, Nullable) else left_type
             right_inner = right_type.inner if isinstance(right_type, Nullable) else right_type
             result: DataType = Boolean()
+            if (
+                polars_profile().strict_bool_int_logic
+                and left_inner is not None
+                and right_inner is not None
+                and {_arith_category(left_inner), _arith_category(right_inner)}
+                == {"bool", "num"}
+                and type(left_inner if not isinstance(left_inner, Boolean) else right_inner)
+                in INTEGER_DTYPES
+            ):
+                # Probed 2.1.0: Boolean x integer logic raises ComputeError
+                # (1.x computed bitwise on the integer promotion).
+                self.errors.append(
+                    tag(
+                        INCOMPATIBLE_OPERANDS,
+                        f"bitwise/logical operation between {left_inner} and "
+                        f"{right_inner} is not supported on polars 2.x — polars "
+                        f"raises ComputeError at runtime; cast the integer to "
+                        f"Boolean (or the Boolean to an integer) first",
+                    )
+                )
+                return alias, None
             if (
                 left_inner is not None
                 and right_inner is not None
@@ -4789,6 +4824,35 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         if receiver_is_nullable and not isinstance(result, (Nullable, Unknown)):
             return Nullable(result)
         return result
+
+    def _decimal_rounding_2x(self, method: str, receiver_type: DataType, node: ast.Call) -> DataType:
+        """``round`` / ``floor`` / ``ceil`` result on polars 2.x (probed 2.1.0).
+
+        A Decimal receiver gains one digit of precision (capped at 38) when
+        the operation can carry into a new integer digit: ``round(n)`` with
+        ``n`` below the scale, ``floor`` / ``ceil`` with a non-zero scale.
+        Every other receiver keeps its dtype; an unreadable ``decimals``
+        degrades a Decimal result to Unknown.
+        """
+        nullable = isinstance(receiver_type, Nullable)
+        inner = receiver_type.inner if nullable else receiver_type
+        if not isinstance(inner, Decimal):
+            return receiver_type
+        if method == "round":
+            decimals_node = node.args[0] if node.args else None
+            for kw in node.keywords:
+                if kw.arg == "decimals":
+                    decimals_node = kw.value
+            decimals = 0 if decimals_node is None else self._const_int(decimals_node)
+            if decimals is None:
+                return Unknown()
+            widens = decimals < inner.scale
+        else:
+            widens = inner.scale > 0
+        if not widens:
+            return receiver_type
+        result: DataType = Decimal(min(38, inner.precision + 1), inner.scale)
+        return Nullable(result) if nullable else result
 
     def _not_dtype(self, receiver_type: DataType | None, *, op_desc: str) -> DataType | None:
         """Result dtype of ``~expr`` / ``Expr.not_()`` (issue #72).
@@ -5626,6 +5690,8 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                                 )
                             )
                             return receiver_name, None
+            if method in ("round", "floor", "ceil") and polars_profile().decimal_widening:
+                return receiver_name, self._decimal_rounding_2x(method, receiver_type, node)
             return receiver_name, receiver_type
 
         # Cumulative reducers are strictly typed (issue #49) — see the
@@ -5633,10 +5699,15 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         # dtype is a guaranteed runtime InvalidOperationError -> pple-non-numeric-operand and
         # the output degrades to Unknown; Unknown receivers stay silent.
         if method in self._CUM_INVALID_RECEIVERS and receiver_type is not None:
+            cum_invalid = (
+                self._CUM_INVALID_RECEIVERS_2X
+                if polars_profile().cum_minmax_strings
+                else self._CUM_INVALID_RECEIVERS
+            )
             inner = receiver_type.inner if isinstance(receiver_type, Nullable) else receiver_type
             if isinstance(inner, Unknown):
                 return receiver_name, receiver_type
-            if isinstance(inner, self._CUM_INVALID_RECEIVERS[method]):
+            if isinstance(inner, cum_invalid[method]):
                 self.errors.append(
                     tag(
                         NON_NUMERIC_OPERAND,
