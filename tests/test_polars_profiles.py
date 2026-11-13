@@ -497,3 +497,56 @@ class TestBoolIntLogic:
         fields = "b: pl.Boolean\ni: pl.Int64"
         body = 'return df.select(x=pl.col("b") & pl.col("b"), y=pl.col("i") & pl.col("i"))'
         assert _dtypes(_analyze(fields, body, polars=POLARS_2_X)) == {"x": "Boolean", "y": "Int64"}
+
+
+# ---------------------------------------------------------------------------
+# pl.concat(how="horizontal"): no padding on 2.x; horizontal_extend pads
+# ---------------------------------------------------------------------------
+class TestHorizontalConcat:
+    FIELDS = "a: pl.Int64\nb: pl.Utf8"
+
+    def test_horizontal_extend_is_horizontal(self) -> None:
+        body = 'return pl.concat([df.select("a"), df.select("b")], how="horizontal_extend")'
+        for profile in (POLARS_1_X, POLARS_2_X):
+            a = _analyze(self.FIELDS, body, polars=profile)
+            assert a.errors == []
+            assert set(_dtypes(a)) == {"a", "b"}
+
+    def test_strict_false_horizontal_removed_on_2x(self) -> None:
+        body = 'return pl.concat([df.select("a"), df.select("b")], how="horizontal", strict=False)'
+        on_2x = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert any(e.startswith("[pple-removed-api]") for e in on_2x.errors), on_2x.errors
+        assert _analyze(self.FIELDS, body, polars=POLARS_1_X).errors == []
+
+
+# ---------------------------------------------------------------------------
+# Struct arithmetic resolves per field on 2.x (probed 2.1.0)
+# ---------------------------------------------------------------------------
+class TestStructArithmetic2x:
+    FIELDS = (
+        'st: pl.Struct({"i": pl.Int64, "f": pl.Float32})\n'
+        'ss: pl.Struct({"i": pl.Int64, "s": pl.Utf8})\n'
+        "u: pl.UInt64\n"
+        "g: pl.Float64"
+    )
+
+    @pytest.mark.parametrize(
+        ("expr", "expected"),
+        [
+            ('pl.col("st") + 1.5', "Struct{f: Float32, i: Float64}"),
+            ('pl.col("st") * 2', "Struct{f: Float32, i: Int64}"),
+            ('pl.col("st") - pl.col("g")', "Struct{f: Float64, i: Float64}"),
+            ('pl.col("st") / 2', "Struct{f: Float32, i: Float64}"),
+            ('1 + pl.col("st")', "Struct{f: Float32, i: Int64}"),
+        ],
+    )
+    def test_per_field(self, expr: str, expected: str) -> None:
+        a = _analyze(self.FIELDS, f"return df.select(x={expr})", polars=POLARS_2_X)
+        assert a.errors == []
+        assert _dtypes(a) == {"x": expected}
+
+    def test_non_numeric_field_rejected_on_2x_only(self) -> None:
+        body = 'return df.select(x=pl.col("ss") + 1)'
+        on_2x = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert any(e.startswith("[pple-incompatible-operands]") for e in on_2x.errors), on_2x.errors
+        assert _analyze(self.FIELDS, body, polars=POLARS_1_X).errors == []

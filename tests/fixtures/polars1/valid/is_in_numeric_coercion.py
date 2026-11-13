@@ -1,7 +1,8 @@
 """Valid (polars 1.x): ``is_in`` coerces across numeric kinds and time zones.
 
 Probed (polars 1.44.2): an integer column against a float collection (and
-vice versa) and a naive Datetime against a tz-aware one are accepted. polars 2.x raises — see
+vice versa) and a naive Datetime against a tz-aware one are accepted. polars
+2.x raises — see
 ``tests/fixtures/invalid/is_in_strict_coercion.py``.
 """
 

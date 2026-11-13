@@ -4105,6 +4105,11 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                 # precision even against an all-null literal (probed:
                 # Decimal(10,2) + None -> all-null Decimal(38,2)), so the
                 # Decimal arm owns those cells (issue #52).
+                struct_result = self._struct_arith_2x(
+                    inner_node, left_type, right_type, left_lit, right_lit
+                )
+                if struct_result is not None:
+                    return output_name, struct_result or None
                 has_null = isinstance(left_type, Null) or isinstance(right_type, Null)
                 has_decimal = isinstance(left_inner, Decimal) or isinstance(right_inner, Decimal)
                 if not has_null or has_decimal:
@@ -4824,6 +4829,71 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         if receiver_is_nullable and not isinstance(result, (Nullable, Unknown)):
             return Nullable(result)
         return result
+
+    def _struct_arith_2x(
+        self,
+        node: ast.BinOp,
+        left_type: DataType,
+        right_type: DataType,
+        left_lit: int | float | None,
+        right_lit: int | float | None,
+    ) -> DataType | Literal[False] | None:
+        """Struct x non-struct arithmetic on polars 2.x (probed 2.1.0).
+
+        Each field resolves its own result with the other operand, exactly
+        like a column of the field's dtype would (literal fitting included:
+        a Float32 field + 1.5 stays Float32); any non-numeric field raises
+        InvalidOperationError. Returns ``None`` when the rule does not apply
+        (1.x profile, no closed Struct operand, Struct x Struct), ``False``
+        after reporting an error, else the result dtype.
+        """
+        if polars_profile().major < 2:
+            return None
+        left_inner = left_type.inner if isinstance(left_type, Nullable) else left_type
+        right_inner = right_type.inner if isinstance(right_type, Nullable) else right_type
+        struct_left = isinstance(left_inner, Struct)
+        if struct_left == isinstance(right_inner, Struct):
+            return None
+        struct, other = (left_inner, right_inner) if struct_left else (right_inner, left_inner)
+        assert isinstance(struct, Struct)
+        if struct.open:
+            return None
+        literal = right_lit if struct_left else left_lit
+        fields: dict[str, DataType] = {}
+        for name, field_type in struct.fields.items():
+            field_inner = field_type.inner if isinstance(field_type, Nullable) else field_type
+            if _arith_category(field_inner) not in ("num", "bool") and not isinstance(
+                field_inner, Decimal
+            ):
+                if isinstance(field_inner, Unknown):
+                    fields[name] = Unknown()
+                    continue
+                op_sym = _OP_SYMBOLS.get(type(node.op), "?")
+                self.errors.append(
+                    tag(
+                        INCOMPATIBLE_OPERANDS,
+                        f"cannot {op_sym} a struct with non-numeric field "
+                        f"'{name}' ({field_inner}) on polars 2.x — polars raises "
+                        f"InvalidOperationError at runtime; apply the arithmetic "
+                        f"to the numeric fields with `struct.with_fields(...)`",
+                    )
+                )
+                return False
+            field_operand, other_operand = field_inner, other
+            if literal is not None:
+                field_operand, other_operand = _fit_literal_operands(
+                    field_inner, other, literal
+                )
+            verdict = (
+                _arith_verdict(node.op, field_operand, other_operand)
+                if struct_left
+                else _arith_verdict(node.op, other_operand, field_operand)
+            )
+            if isinstance(verdict, DataType):
+                fields[name] = _wrap_nullable_if_any(verdict, [field_type])
+            else:
+                fields[name] = Unknown()
+        return _wrap_nullable_if_any(Struct(fields), [left_type, right_type])
 
     def _decimal_rounding_2x(self, method: str, receiver_type: DataType, node: ast.Call) -> DataType:
         """``round`` / ``floor`` / ``ceil`` result on polars 2.x (probed 2.1.0).
@@ -8928,10 +8998,32 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             if kw.arg == "how" and isinstance(kw.value, ast.Constant):
                 if isinstance(kw.value.value, str):
                     how = kw.value.value
+        if (
+            how == "horizontal"
+            and polars_profile().removed_2_0_methods
+            and any(
+                kw.arg == "strict"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is False
+                for kw in node.keywords
+            )
+        ):
+            # Probed 2.1.0: ValueError — horizontal concat no longer pads.
+            self._report_removed(
+                node,
+                "concat:strict",
+                '`pl.concat(..., how="horizontal", strict=False)` was removed in '
+                'polars 2.0; use `how="horizontal_extend"` to pad shorter frames',
+            )
         try:
             if how == "vertical":
                 return concat_vertical(frames)
-            if how == "horizontal":
+            # ``horizontal_extend`` pads shorter frames with nulls (both
+            # majors; plain ``horizontal`` stopped padding in 2.0). Padding
+            # only happens on a height mismatch, which is data-dependent, so
+            # it is modeled like ``horizontal`` — the same leniency 1.x's
+            # padding ``horizontal`` always had.
+            if how in ("horizontal", "horizontal_extend"):
                 return concat_horizontal(frames)
             if how in ("diagonal", "diagonal_relaxed"):
                 return concat_diagonal(frames)
