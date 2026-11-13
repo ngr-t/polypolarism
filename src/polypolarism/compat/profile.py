@@ -54,11 +54,17 @@ class PolarsProfile:
     # Decimal ``round`` / ``floor`` / ``ceil`` widen precision by one, and a
     # cumulative sum widens to the maximum precision (38), on 2.x.
     decimal_widening: bool
-    # Decimal ``//`` and ``%``: InvalidOperationError on 1.x, Decimal(38, s)
-    # on 2.x.
-    decimal_floordiv_mod: bool
-    # ``Expr.shift(None)`` raises on 2.x.
-    shift_none_raises: bool
+    # Decimal arithmetic matrix: ``//`` and ``%`` raise on 1.x but yield
+    # Decimal(38, s) on 2.x; ``String + Decimal`` concatenates on 1.x but
+    # raises on 2.x.
+    decimal_arith_2x: bool
+    # Casts that fail in both strict modes on 2.x only: numeric ->
+    # Categorical / Enum, Categorical / Enum -> integer, flat scalar -> List,
+    # String -> Date / Datetime / Time.
+    strict_casts_2x: bool
+    # Struct x numeric arithmetic resolves each field's own supertype on 2.x
+    # (1.x picked one dtype for the whole struct); non-numeric fields raise.
+    struct_arith_per_field: bool
     # ``cum_max`` / ``cum_min`` accept String and Binary on 2.x.
     cum_minmax_strings: bool
     # Methods removed in 2.0 (``melt``, ``with_row_count``,
@@ -76,8 +82,9 @@ POLARS_1_X = PolarsProfile(
     strict_float_math_receivers=False,
     strict_bool_int_logic=False,
     decimal_widening=False,
-    decimal_floordiv_mod=False,
-    shift_none_raises=False,
+    decimal_arith_2x=False,
+    strict_casts_2x=False,
+    struct_arith_per_field=False,
     cum_minmax_strings=False,
     removed_2_0_methods=False,
 )
@@ -92,8 +99,9 @@ POLARS_2_X = PolarsProfile(
     strict_float_math_receivers=True,
     strict_bool_int_logic=True,
     decimal_widening=True,
-    decimal_floordiv_mod=True,
-    shift_none_raises=True,
+    decimal_arith_2x=True,
+    strict_casts_2x=True,
+    struct_arith_per_field=True,
     cum_minmax_strings=True,
     removed_2_0_methods=True,
 )

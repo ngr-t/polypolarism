@@ -52,7 +52,6 @@ CATEGORIES = ("valid", "invalid", "warning")
 PROFILE_DIRS: dict[str, tuple[PolarsProfile | None, PanderaProfile | None]] = {
     "": (None, None),
     "polars1": (POLARS_1_X, None),
-    "pandera_pre036": (None, PANDERA_PRE_0_36),
     "polars1_pandera_pre036": (POLARS_1_X, PANDERA_PRE_0_36),
 }
 

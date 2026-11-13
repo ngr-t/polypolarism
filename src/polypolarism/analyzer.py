@@ -692,7 +692,7 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
             # scale is max(ls, rs). Probed: ``*`` does NOT add scales and
             # ``/`` stays Decimal (polars rescales: 1.00 / 3.00 -> 0.33).
             return Decimal(38, max(left.scale, right.scale))
-        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_floordiv_mod:
+        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_arith_2x:
             return Decimal(38, max(left.scale, right.scale))  # probed 2.1.0
         return _ARITH_INVALID  # // % ** raise InvalidOperationError
     if isinstance(left, Decimal):
@@ -713,7 +713,7 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
         # caller wrap the result in Nullable.
         if isinstance(op, _DECIMAL_KEEPING_OPS):
             return Decimal(38, dec.scale)
-        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_floordiv_mod:
+        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_arith_2x:
             return Decimal(38, dec.scale)  # probed 2.1.0, both orders
         return _ARITH_INVALID
     if isinstance(other, Boolean):
@@ -726,7 +726,7 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
     if isinstance(other, Utf8):
         # ``+`` stringifies the Decimal and concatenates on polars 1.x; all
         # else errors (polars 2.x rejects ``+`` too — probed 2.1.0).
-        if isinstance(op, ast.Add) and not polars_profile().decimal_floordiv_mod:
+        if isinstance(op, ast.Add) and not polars_profile().decimal_arith_2x:
             return Utf8()
         return _ARITH_INVALID
     if isinstance(other, (Date, Datetime, Time, Duration, Categorical, Enum, ListT)):
@@ -1164,7 +1164,7 @@ def _cast_verdict(source_inner: DataType, target_inner: DataType) -> CastVerdict
             return "value-dependent"
         return "always"
     invalid_pairs = (
-        _CAST_INVALID_PAIRS_2X if polars_profile().major >= 2 else _CAST_INVALID_PAIRS
+        _CAST_INVALID_PAIRS_2X if polars_profile().strict_casts_2x else _CAST_INVALID_PAIRS
     )
     if (scat, tcat) in invalid_pairs:
         return "never"
@@ -4019,8 +4019,7 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                 polars_profile().strict_bool_int_logic
                 and left_inner is not None
                 and right_inner is not None
-                and {_arith_category(left_inner), _arith_category(right_inner)}
-                == {"bool", "num"}
+                and {_arith_category(left_inner), _arith_category(right_inner)} == {"bool", "num"}
                 and type(left_inner if not isinstance(left_inner, Boolean) else right_inner)
                 in INTEGER_DTYPES
             ):
@@ -4847,7 +4846,7 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         (1.x profile, no closed Struct operand, Struct x Struct), ``False``
         after reporting an error, else the result dtype.
         """
-        if polars_profile().major < 2:
+        if not polars_profile().struct_arith_per_field:
             return None
         left_inner = left_type.inner if isinstance(left_type, Nullable) else left_type
         right_inner = right_type.inner if isinstance(right_type, Nullable) else right_type
@@ -4881,9 +4880,7 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                 return False
             field_operand, other_operand = field_inner, other
             if literal is not None:
-                field_operand, other_operand = _fit_literal_operands(
-                    field_inner, other, literal
-                )
+                field_operand, other_operand = _fit_literal_operands(field_inner, other, literal)
             verdict = (
                 _arith_verdict(node.op, field_operand, other_operand)
                 if struct_left
@@ -4895,7 +4892,9 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                 fields[name] = Unknown()
         return _wrap_nullable_if_any(Struct(fields), [left_type, right_type])
 
-    def _decimal_rounding_2x(self, method: str, receiver_type: DataType, node: ast.Call) -> DataType:
+    def _decimal_rounding_2x(
+        self, method: str, receiver_type: DataType, node: ast.Call
+    ) -> DataType:
         """``round`` / ``floor`` / ``ceil`` result on polars 2.x (probed 2.1.0).
 
         A Decimal receiver gains one digit of precision (capped at 38) when

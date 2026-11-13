@@ -80,7 +80,7 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 CATEGORIES = ("valid", "invalid")
 # Default-profile categories live directly under FIXTURES_DIR; version-pinned
 # ones under a profile directory (see test_fixtures.PROFILE_DIRS).
-PROFILE_DIRS = ("", "polars1", "pandera_pre036", "polars1_pandera_pre036")
+PROFILE_DIRS = ("", "polars1", "polars1_pandera_pre036")
 
 # The profiles matching the polars / pandera this harness executes against.
 INSTALLED_PROFILES = profiles_for(detect_versions(None))

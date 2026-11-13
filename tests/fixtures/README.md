@@ -5,6 +5,26 @@ the golden harness (`tests/test_fixtures.py`, see ADR-0002): adding a `.py`
 file IS adding a test, and its full diagnostic output is pinned in the
 `<name>.expected` golden next to it.
 
+## Version profiles (ADR-0011)
+
+Fixtures directly under `valid/` / `invalid/` / `warning/` are checked under
+the default — newest — profiles (polars 2.x, pandera >= 0.36). A fixture
+whose verdict depends on the version lives in a profile directory with the
+same three categories inside, checked under that profile (see
+`PROFILE_DIRS` in `tests/test_fixtures.py`):
+
+| Directory | Profiles |
+|---|---|
+| `polars1/` | polars 1.x, pandera >= 0.36 |
+| `polars1_pandera_pre036/` | polars 1.x, pandera < 0.36 |
+
+A version-divergent cell normally ships as a cross-profile twin: e.g.
+`invalid/removed_api.py` (2.x) and the docstring of its replacement fixture,
+or `polars1/valid/cat_get_categories.py` (1.x). Name the twin in each
+docstring. The runtime differential harness runs every directory, computing
+the static verdict under the profile of the *installed* polars / pandera, so
+a twin pair is cross-checked against whichever major CI installs.
+
 ## The pairing convention (ADR-0003)
 
 **Every inference rule ships a PAIR of fixtures:**
