@@ -461,6 +461,7 @@ class TestTemporalReceivers:
         result = infer_agg_result_type(AggFunction.SUM, Duration(unit="ns"), context=context)
         assert result == Duration(unit="ns")
 
+    @pytest.mark.polars1  # std on Duration was removed in polars 2.0
     @pytest.mark.parametrize("context", ["select", "agg"])
     def test_std_duration_preserves_unit_and_is_nullable(self, context):
         # std keeps the ddof=1 singleton-group rule (issue #60) on Duration
@@ -468,6 +469,7 @@ class TestTemporalReceivers:
         result = infer_agg_result_type(AggFunction.STD, Duration(unit="ms"), context=context)
         assert result == Nullable(Duration(unit="ms"))
 
+    @pytest.mark.polars1  # std on Duration was removed in polars 2.0
     def test_std_nullable_duration_stays_single_nullable(self):
         result = infer_agg_result_type(AggFunction.STD, Nullable(Duration(unit="ms")))
         assert result == Nullable(Duration(unit="ms"))

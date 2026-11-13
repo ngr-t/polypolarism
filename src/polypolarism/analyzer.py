@@ -3728,6 +3728,20 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         # Null too, yet accepts temporals/Decimal/Categorical/Enum.
         "entropy": (Utf8, Binary, Boolean, ListT, Array, Struct, Null),
     }
+    # polars 2.x matrix (probed 2.1.0): log / log10 / log1p / exp stopped
+    # casting non-numeric receivers into Float64, and entropy rejects the
+    # temporals and Categorical / Enum but now accepts Boolean. sqrt / cbrt
+    # are unchanged.
+    _FLOAT_RETURN_INVALID_RECEIVERS_2X: dict[str, tuple[type[DataType], ...]] = {
+        **_FLOAT_RETURN_INVALID_RECEIVERS,
+        **{
+            method: (Utf8, Binary, Date, Datetime, Duration, Time, Categorical, Enum)
+            + (ListT, Array, Struct, Null)
+            for method in ("log", "log10", "log1p", "exp")
+        },
+        "entropy": (Utf8, Binary, Date, Datetime, Duration, Time, Categorical, Enum)
+        + (ListT, Array, Struct, Null),
+    }
 
     # Shift-like methods: receiver dtype, but head positions become NULL.
     # ``pct_change`` is deliberately absent (issue #71): it divides, so it
@@ -4690,8 +4704,8 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                     result = field_dtype
             elif method == "rename_fields":
                 # Probed (polars 1.41.2; issue #48): the new names are
-                # applied positionally to the existing fields. Length
-                # mismatches do NOT raise — fewer names truncate the struct
+                # applied positionally to the existing fields. On polars
+                # 1.x length mismatches do NOT raise — fewer names truncate the struct
                 # to the renamed prefix, surplus names are ignored — exactly
                 # ``zip`` semantics. Non-literal names or an unresolved
                 # receiver degrade to Unknown: keeping the original field
@@ -4704,7 +4718,27 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                     and isinstance(receiver_inner, Struct)
                     and not receiver_inner.open
                 ):
-                    # strict=False: zip-truncation IS the probed semantics.
+                    n_fields = len(receiver_inner.fields)
+                    if (
+                        polars_profile().rename_fields_exact_count
+                        and len(new_names) != n_fields
+                    ):
+                        # polars 2.x raises SchemaError instead of zipping
+                        # (probed 2.1.0, both fewer and surplus names).
+                        self.errors.append(
+                            tag(
+                                WRONG_NAMESPACE_DTYPE,
+                                f"struct.rename_fields: {len(new_names)} name(s) "
+                                f"for a struct with {n_fields} field(s) "
+                                f"({receiver_inner}) — polars 2.x raises "
+                                f"SchemaError at runtime; pass exactly one name per "
+                                f"field (drop fields first with `struct.field(...)` / "
+                                f"`pl.struct(...)`)",
+                            )
+                        )
+                        # One clear error; the column degrades silently.
+                        return Unknown()
+                    # strict=False: zip-truncation IS the probed 1.x semantics.
                     result = Struct(
                         dict(zip(new_names, receiver_inner.fields.values(), strict=False))
                     )
@@ -5433,9 +5467,12 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         # receiver yields Float64.
         if method in self._FLOAT_RETURN_METHODS:
             inner = receiver_type.inner if isinstance(receiver_type, Nullable) else receiver_type
-            if inner is not None and isinstance(
-                inner, self._FLOAT_RETURN_INVALID_RECEIVERS[method]
-            ):
+            invalid = (
+                self._FLOAT_RETURN_INVALID_RECEIVERS_2X[method]
+                if polars_profile().strict_float_math_receivers
+                else self._FLOAT_RETURN_INVALID_RECEIVERS[method]
+            )
+            if inner is not None and isinstance(inner, invalid):
                 self.errors.append(
                     tag(
                         NON_NUMERIC_OPERAND,
@@ -5660,6 +5697,20 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         # min_samples=1).
         if method in self._ROLLING_FLOAT_METHODS and receiver_type is not None:
             inner = receiver_type.inner if isinstance(receiver_type, Nullable) else receiver_type
+            if (
+                method == "rolling_std"
+                and isinstance(inner, Duration)
+                and not polars_profile().duration_std
+            ):
+                # Probed 2.1.0: std on Duration was removed in polars 2.0.
+                self.errors.append(
+                    tag(
+                        NON_NUMERIC_OPERAND,
+                        f"{method}: operation not supported for dtype {inner} on "
+                        f"polars 2.x — polars raises InvalidOperationError at runtime",
+                    )
+                )
+                return receiver_name, None
             rolling_float: DataType = Float32() if isinstance(inner, Float32) else Float64()
             total = _rolling_min_samples_total(method, node, self._const_int)
             if method in ("rolling_std", "rolling_var"):

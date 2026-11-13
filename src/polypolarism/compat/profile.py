@@ -44,9 +44,10 @@ class PolarsProfile:
     rename_fields_exact_count: bool
     # ``std`` / ``rolling_std`` on Duration: supported on 1.x, removed on 2.x.
     duration_std: bool
-    # ``log`` / ``log1p`` / ``exp`` on a non-numeric receiver: Float64 on
-    # 1.x (values cast), InvalidOperationError on 2.x.
-    strict_log_exp: bool
+    # ``log`` / ``log10`` / ``log1p`` / ``exp`` on a non-numeric receiver:
+    # Float64 on 1.x (values cast), InvalidOperationError on 2.x; ``entropy``
+    # rejects temporal / Categorical receivers on 2.x but accepts Boolean.
+    strict_float_math_receivers: bool
     # ``&`` / ``|`` / ``^`` between Boolean and an integer: integer result on
     # 1.x, ComputeError on 2.x.
     strict_bool_int_logic: bool
@@ -72,7 +73,7 @@ POLARS_1_X = PolarsProfile(
     strict_is_in=False,
     rename_fields_exact_count=False,
     duration_std=True,
-    strict_log_exp=False,
+    strict_float_math_receivers=False,
     strict_bool_int_logic=False,
     decimal_widening=False,
     decimal_floordiv_mod=False,
@@ -88,7 +89,7 @@ POLARS_2_X = PolarsProfile(
     strict_is_in=True,
     rename_fields_exact_count=True,
     duration_std=False,
-    strict_log_exp=True,
+    strict_float_math_receivers=True,
     strict_bool_int_logic=True,
     decimal_widening=True,
     decimal_floordiv_mod=True,

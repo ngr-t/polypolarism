@@ -3377,7 +3377,7 @@ class TestFloatReturnStrictDtypes:
             ("sqrt()", Categorical()),
             ("cbrt()", Enum()),
             ("entropy()", Utf8()),
-            ("entropy()", Boolean()),
+            pytest.param("entropy()", Boolean(), marks=pytest.mark.polars1),  # accepted on 2.x
             ("entropy()", Null()),
             ("entropy()", Array(Int64())),
         ],
@@ -3395,13 +3395,14 @@ class TestFloatReturnStrictDtypes:
         ("call", "receiver"),
         [
             # polars casts these receivers into Float64 non-strictly —
-            # accepted at runtime, so they MUST stay silent.
-            ("log()", Utf8()),
-            ("log1p()", Categorical()),
-            ("exp()", Enum()),
+            # accepted at runtime, so they MUST stay silent. polars 2.x
+            # rejects the log/exp and entropy cells (test_polars_profiles).
+            pytest.param("log()", Utf8(), marks=pytest.mark.polars1),
+            pytest.param("log1p()", Categorical(), marks=pytest.mark.polars1),
+            pytest.param("exp()", Enum(), marks=pytest.mark.polars1),
             ("sqrt()", Utf8()),
-            ("entropy()", Categorical()),
-            ("entropy()", Date()),
+            pytest.param("entropy()", Categorical(), marks=pytest.mark.polars1),
+            pytest.param("entropy()", Date(), marks=pytest.mark.polars1),
         ],
         ids=lambda p: str(p),
     )
@@ -4714,6 +4715,7 @@ class TestStructRenameFields:
         assert analyzer.errors == [], analyzer.errors
         assert analyzer.var_types["out"].columns["s"].dtype == Struct({"p": Int64(), "q": Utf8()})
 
+    @pytest.mark.polars1  # polars 2.x raises on a count mismatch
     def test_rename_fields_fewer_names_truncates(self):
         # Probed: polars drops the un-named trailing fields without error.
         analyzer = _run_body(
@@ -4722,6 +4724,7 @@ class TestStructRenameFields:
         assert analyzer.errors == [], analyzer.errors
         assert analyzer.var_types["out"].columns["s"].dtype == Struct({"p": Int64()})
 
+    @pytest.mark.polars1  # polars 2.x raises on a count mismatch
     def test_rename_fields_more_names_ignores_extras(self):
         # Probed: surplus names are silently ignored.
         analyzer = _run_body(

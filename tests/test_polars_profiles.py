@@ -201,3 +201,98 @@ class TestRemovedApi:
         a = _analyze(_REMOVED_FIELDS, "return df.with_row_count()", polars=POLARS_2_X)
         assert len(a.errors) == 1, a.errors
         assert not a.warnings, a.warnings
+
+
+# ---------------------------------------------------------------------------
+# struct.rename_fields: zip-truncation (1.x) vs exact field count (2.x)
+# ---------------------------------------------------------------------------
+class TestRenameFieldsCount:
+    FIELDS = 's: pl.Struct({"a": pl.Int64, "b": pl.Utf8})'
+
+    @pytest.mark.parametrize("names", ['["x"]', '["x", "y", "z"]'])
+    def test_count_mismatch_raises_on_2x(self, names: str) -> None:
+        body = f'return df.select(pl.col("s").struct.rename_fields({names}))'
+        on_2x = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert any(
+            e.startswith("[pple-wrong-namespace-dtype]") and "rename_fields" in e
+            for e in on_2x.errors
+        ), on_2x.errors
+        on_1x = _analyze(self.FIELDS, body, polars=POLARS_1_X)
+        assert on_1x.errors == []
+
+    def test_truncation_on_1x(self) -> None:
+        body = 'return df.select(pl.col("s").struct.rename_fields(["x"]))'
+        a = _analyze(self.FIELDS, body, polars=POLARS_1_X)
+        assert _dtypes(a) == {"s": "Struct{x: Int64}"}
+
+    def test_exact_count_ok_on_2x(self) -> None:
+        body = 'return df.select(pl.col("s").struct.rename_fields(["x", "y"]))'
+        a = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert a.errors == []
+        assert _dtypes(a) == {"s": "Struct{x: Int64, y: Utf8}"}
+
+
+# ---------------------------------------------------------------------------
+# log / log10 / log1p / exp on non-numeric receivers: Float64 (1.x) vs error (2.x)
+# ---------------------------------------------------------------------------
+class TestStrictLogExp:
+    @pytest.mark.parametrize("method", ["log", "log10", "log1p", "exp"])
+    @pytest.mark.parametrize("dtype", ["pl.Utf8", "pl.Date", "pl.Duration", "pl.Categorical"])
+    def test_non_numeric_rejected_on_2x(self, method: str, dtype: str) -> None:
+        body = f'return df.select(pl.col("c").{method}())'
+        on_2x = _analyze(f"c: {dtype}", body, polars=POLARS_2_X)
+        assert any(e.startswith("[pple-non-numeric-operand]") for e in on_2x.errors), on_2x.errors
+
+    @pytest.mark.parametrize("method", ["log1p", "exp"])
+    @pytest.mark.parametrize("dtype", ["pl.Utf8", "pl.Date", "pl.Categorical"])
+    def test_non_numeric_accepted_on_1x(self, method: str, dtype: str) -> None:
+        a = _analyze(f"c: {dtype}", f'return df.select(pl.col("c").{method}())', polars=POLARS_1_X)
+        assert a.errors == []
+        assert _dtypes(a) == {"c": "Float64"}
+
+    @pytest.mark.parametrize("dtype", ["pl.Int64", "pl.Boolean", "pl.Decimal(10, 2)"])
+    def test_numeric_like_accepted_on_2x(self, dtype: str) -> None:
+        a = _analyze(f"c: {dtype}", 'return df.select(pl.col("c").log())', polars=POLARS_2_X)
+        assert a.errors == []
+
+    def test_sqrt_unchanged(self) -> None:
+        a = _analyze("c: pl.Utf8", 'return df.select(pl.col("c").sqrt())', polars=POLARS_2_X)
+        assert a.errors == []
+
+
+# ---------------------------------------------------------------------------
+# std / rolling_std on Duration: supported (1.x) vs error (2.x)
+# ---------------------------------------------------------------------------
+class TestDurationStd:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            'return df.select(pl.col("d").std())',
+            'return df.group_by("g").agg(pl.col("d").std())',
+            'return df.group_by("g").agg(pl.std("d"))',
+            'return df.select(pl.col("d").rolling_std(2))',
+        ],
+    )
+    def test_rejected_on_2x_only(self, body: str) -> None:
+        fields = "g: pl.Int64\nd: pl.Duration"
+        on_2x = _analyze(fields, body, polars=POLARS_2_X)
+        assert on_2x.errors, body
+        on_1x = _analyze(fields, body, polars=POLARS_1_X)
+        assert on_1x.errors == [], on_1x.errors
+
+    def test_duration_sum_still_ok(self) -> None:
+        a = _analyze("d: pl.Duration", 'return df.select(pl.col("d").sum())', polars=POLARS_2_X)
+        assert a.errors == []
+
+
+class TestEntropyReceivers:
+    @pytest.mark.parametrize("dtype", ["pl.Date", "pl.Duration", "pl.Categorical"])
+    def test_temporal_and_categorical_rejected_on_2x_only(self, dtype: str) -> None:
+        body = 'return df.select(pl.col("c").entropy())'
+        assert _analyze(f"c: {dtype}", body, polars=POLARS_2_X).errors
+        assert _analyze(f"c: {dtype}", body, polars=POLARS_1_X).errors == []
+
+    def test_boolean_accepted_on_2x_only(self) -> None:
+        body = 'return df.select(pl.col("c").entropy())'
+        assert _analyze("c: pl.Boolean", body, polars=POLARS_2_X).errors == []
+        assert _analyze("c: pl.Boolean", body, polars=POLARS_1_X).errors
