@@ -869,12 +869,38 @@ _IS_IN_VALID_PAIRS: frozenset[frozenset[str]] = frozenset(
 )
 
 
+def _is_in_numeric_kind(dtype: DataType) -> str | None:
+    """int / float / decimal split of the numeric dtypes for 2.x ``is_in``."""
+    if isinstance(dtype, (Float16, Float32, Float64)):
+        return "float"
+    if type(dtype) in NUMERIC_DTYPES:
+        return "int"
+    if isinstance(dtype, Decimal):
+        return "decimal"
+    return None
+
+
 def _is_in_invalid(receiver_inner: DataType, element_inner: DataType) -> bool:
     """True when polars provably rejects ``receiver.is_in([element, ...])``.
 
     Both dtypes must be inside the fully-understood set; the full category
     product was probed, so any non-valid pair within the set is an error.
+
+    polars 2.x made the coercion strict (probed 2.1.0): integers and floats no
+    longer mix, Decimal pairs with integers (which 1.x rejected) but not with
+    floats, and a naive Datetime never matches a tz-aware one.
     """
+    if polars_profile().strict_is_in:
+        rkind = _is_in_numeric_kind(receiver_inner)
+        ekind = _is_in_numeric_kind(element_inner)
+        if rkind is not None and ekind is not None:
+            return rkind != ekind and {rkind, ekind} != {"int", "decimal"}
+        if (
+            isinstance(receiver_inner, Datetime)
+            and isinstance(element_inner, Datetime)
+            and (receiver_inner.tz is None) != (element_inner.tz is None)
+        ):
+            return True
     rcat = _cmp_category(receiver_inner)
     ecat = _cmp_category(element_inner)
     if rcat is None or ecat is None:
@@ -1054,6 +1080,17 @@ _CAST_ALWAYS_PAIRS: frozenset[tuple[str, str]] = frozenset(
 CastVerdict = Literal["always", "value-dependent", "never"]
 
 
+# Casts polars 2.x additionally rejects in both strict modes (probed 2.1.0):
+# numeric -> Categorical / Enum, Categorical / Enum -> integer, any flat
+# scalar -> List, and String -> Date / Datetime / Time (use ``str.to_*``).
+_CAST_INVALID_PAIRS_2X: frozenset[tuple[str, str]] = _CAST_INVALID_PAIRS | frozenset(
+    {(s, t) for s in ("int", "float") for t in ("cat", "enum")}
+    | {(s, "int") for s in ("cat", "enum")}
+    | {(s, "list") for s in ("int", "float", "str", "bool")}
+    | {("str", t) for t in ("date", "datetime", "time")}
+)
+
+
 def _cast_verdict(source_inner: DataType, target_inner: DataType) -> CastVerdict:
     """Classify ``source.cast(target)`` — see ``CastVerdict``.
 
@@ -1119,7 +1156,10 @@ def _cast_verdict(source_inner: DataType, target_inner: DataType) -> CastVerdict
         if time_unit_refines(source_inner.unit, target_inner.unit):
             return "value-dependent"
         return "always"
-    if (scat, tcat) in _CAST_INVALID_PAIRS:
+    invalid_pairs = (
+        _CAST_INVALID_PAIRS_2X if polars_profile().major >= 2 else _CAST_INVALID_PAIRS
+    )
+    if (scat, tcat) in invalid_pairs:
         return "never"
     if (scat, tcat) in _CAST_ALWAYS_PAIRS:
         return "always"

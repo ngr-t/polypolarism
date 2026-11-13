@@ -9907,8 +9907,12 @@ class TestIsInIncompatibleDtypes:
             # literal lists / tuples
             "pl.col('i').is_in([1, 2, 3])",
             "pl.col('i').is_in((1, 2))",
-            "pl.col('i').is_in([1.5, 2.5])",  # int/float interchangeable
-            "pl.col('f').is_in([1, 2])",
+            pytest.param(
+                "pl.col('i').is_in([1.5, 2.5])", marks=pytest.mark.polars1
+            ),  # int/float interchangeable on 1.x only
+            pytest.param(
+                "pl.col('f').is_in([1, 2])", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             "pl.col('s').is_in(['x', 'y'])",
             "pl.col('b').is_in([True])",
             "pl.col('cat').is_in(['x', 'y'])",
@@ -9919,11 +9923,15 @@ class TestIsInIncompatibleDtypes:
             "pl.col('ni').is_in([1, 2])",
             # expression args: List(T) contributes T
             "pl.col('i').is_in(pl.col('li'))",
-            "pl.col('i').is_in(pl.col('lf'))",
+            pytest.param(
+                "pl.col('i').is_in(pl.col('lf'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             "pl.col('s').is_in(pl.col('ls'))",
             "pl.col('cat').is_in(pl.col('ls'))",
             # non-List expr arg of dtype T acts as element dtype T
-            "pl.col('i').is_in(pl.col('f'))",
+            pytest.param(
+                "pl.col('i').is_in(pl.col('f'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             # Nullable List expr arg unwraps at both levels
             "pl.col('s').is_in(pl.col('nls'))",
         ],
@@ -10104,10 +10112,14 @@ class TestCastImpossibleDtypes:
             ("pl.col('s').cast(pl.Int64)", Int64()),
             ("pl.col('i').cast(pl.Date)", Date()),
             ("pl.col('b').cast(pl.Int64)", Int64()),
-            ("pl.col('cat').cast(pl.Int64)", Int64()),  # physical repr
+            pytest.param(
+                "pl.col('cat').cast(pl.Int64)", Int64(), marks=pytest.mark.polars1
+            ),  # physical repr  # 2.x: test_polars_profiles
             ("pl.col('cat').cast(pl.Utf8)", Utf8()),
             ("pl.col('en').cast(pl.Categorical)", Categorical()),
-            ("pl.col('i').cast(pl.Categorical)", Categorical()),  # strict=False ok
+            pytest.param(
+                "pl.col('i').cast(pl.Categorical)", Categorical(), marks=pytest.mark.polars1
+            ),  # strict=False ok  # 2.x: test_polars_profiles
             ("pl.col('s').cast(pl.Enum)", Enum()),  # value-dependent
             ("pl.col('dt').cast(pl.Time)", Time()),  # probed ok
             ("pl.col('d').cast(pl.Datetime)", Datetime()),
@@ -10115,7 +10127,9 @@ class TestCastImpossibleDtypes:
             ("pl.col('li').cast(pl.List(pl.Float64))", ListT(Float64())),
             ("pl.col('li').cast(pl.List(pl.Utf8))", ListT(Utf8())),
             # num -> List wraps each value (probed ok)
-            ("pl.col('i').cast(pl.List(pl.Int64))", ListT(Int64())),
+            pytest.param(
+                "pl.col('i').cast(pl.List(pl.Int64))", ListT(Int64()), marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
         ],
     )
     def test_allowed_cast_infers_target_dtype(self, expr: str, expected) -> None:
@@ -11489,9 +11503,13 @@ class TestTzMismatchedDatetimeOps:
     @pytest.mark.parametrize(
         "expr",
         [
-            "pl.col('utc').is_in(pl.col('n'))",
+            pytest.param(
+                "pl.col('utc').is_in(pl.col('n'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             "pl.col('utc').is_in(pl.col('tokyo'))",
-            "pl.col('n').is_in(pl.col('utc'))",
+            pytest.param(
+                "pl.col('n').is_in(pl.col('utc'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
         ],
     )
     def test_is_in_across_tz_stays_silent(self, expr: str) -> None:

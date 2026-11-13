@@ -1,0 +1,8 @@
+int_to_categorical: FAIL
+  error: [pple-invalid-cast] cast: Int64 cannot be cast to Categorical — polars raises InvalidOperationError even with strict=False
+categorical_to_int: FAIL
+  error: [pple-invalid-cast] cast: Categorical cannot be cast to UInt32 — polars raises InvalidOperationError even with strict=False
+scalar_to_list: FAIL
+  error: [pple-invalid-cast] cast: Int64 cannot be cast to List[Int64] — polars raises InvalidOperationError even with strict=False
+string_to_date: FAIL
+  error: [pple-invalid-cast] cast: Utf8 cannot be cast to Date — polars raises InvalidOperationError even with strict=False

@@ -367,3 +367,62 @@ class TestAnnotatedArity:
         with use_profiles(polars=POLARS_2_X, pandera=PANDERA_0_36):
             detail = annotated_arity_error(node)
         assert detail is not None and "inner, shape" in detail and "width" not in detail
+
+
+# ---------------------------------------------------------------------------
+# is_in coercion strictness (probed 1.44.2 vs 2.1.0, literal-list elements)
+# ---------------------------------------------------------------------------
+class TestStrictIsIn:
+    @pytest.mark.parametrize(
+        ("fields", "expr"),
+        [
+            ("c: pl.Int64", 'pl.col("c").is_in([1.0, 2.0])'),
+            ("c: pl.Float64", 'pl.col("c").is_in([1, 2])'),
+            ("c: pl.UInt32", 'pl.col("c").is_in([1.5])'),
+            ("c: pl.Datetime", 'pl.col("c").is_in(pl.col("u"))'),
+        ],
+    )
+    def test_rejected_on_2x_only(self, fields: str, expr: str) -> None:
+        fields += '\nu: pl.Datetime(time_zone="UTC")'
+        body = f"return df.select({expr})"
+        on_2x = _analyze(fields, body, polars=POLARS_2_X)
+        assert any(e.startswith("[pple-incompatible-operands]") for e in on_2x.errors), on_2x.errors
+        assert _analyze(fields, body, polars=POLARS_1_X).errors == []
+
+    @pytest.mark.parametrize(
+        ("fields", "expr"),
+        [
+            ("c: pl.Int64", 'pl.col("c").is_in([1, 2])'),
+            ("c: pl.Float64", 'pl.col("c").is_in([1.0])'),
+            ("c: pl.Utf8", 'pl.col("c").is_in(["a"])'),
+        ],
+    )
+    def test_same_kind_ok(self, fields: str, expr: str) -> None:
+        assert _analyze(fields, f"return df.select({expr})", polars=POLARS_2_X).errors == []
+
+
+# ---------------------------------------------------------------------------
+# Casts that became structural errors on 2.x (fail with strict=False too)
+# ---------------------------------------------------------------------------
+class TestCast2x:
+    @pytest.mark.parametrize(
+        ("source", "target"),
+        [
+            ("pl.Int64", "pl.Categorical"),
+            ("pl.Float64", 'pl.Enum(["a"])'),
+            ("pl.Int64", "pl.List(pl.Int64)"),
+            ("pl.Utf8", "pl.List(pl.Utf8)"),
+            ("pl.Boolean", "pl.List(pl.Boolean)"),
+            ("pl.Utf8", "pl.Date"),
+            ("pl.Utf8", "pl.Datetime"),
+            ("pl.Utf8", "pl.Time"),
+            ("pl.Categorical", "pl.Int64"),
+            ('pl.Enum(["a"])', "pl.UInt32"),
+        ],
+    )
+    def test_never_on_2x_only(self, source: str, target: str) -> None:
+        body = f'return df.select(pl.col("c").cast({target}, strict=False))'
+        on_2x = _analyze(f"c: {source}", body, polars=POLARS_2_X)
+        assert any(e.startswith("[pple-invalid-cast]") for e in on_2x.errors), on_2x.errors
+        on_1x = _analyze(f"c: {source}", body, polars=POLARS_1_X)
+        assert not any("pple-invalid-cast" in e for e in on_1x.errors), on_1x.errors
