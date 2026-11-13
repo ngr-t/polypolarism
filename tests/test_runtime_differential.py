@@ -80,7 +80,7 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 CATEGORIES = ("valid", "invalid")
 # Default-profile categories live directly under FIXTURES_DIR; version-pinned
 # ones under a profile directory (see test_fixtures.PROFILE_DIRS).
-PROFILE_DIRS = ("", "polars1", "pandera_pre036")
+PROFILE_DIRS = ("", "polars1", "pandera_pre036", "polars1_pandera_pre036")
 
 # The profiles matching the polars / pandera this harness executes against.
 INSTALLED_PROFILES = profiles_for(detect_versions(None))
@@ -221,7 +221,7 @@ SKIP: dict[str, str] = {
     #    harness cannot synthesize an input frame (to_schema raises the very
     #    TypeError the fixture exists to flag). The return-side siblings in
     #    the same fixture self-verify via the return validation.
-    "invalid/dtype_annotated_arity.py::broken_schema_as_input": (
+    "polars1_pandera_pre036/invalid/dtype_annotated_arity.py::broken_schema_as_input": (
         "input schema is the pple-broken-schema-annotation subject: to_schema raises TypeError during input synthesis"
     ),
     # -- issues #94 / #95: the harness cannot synthesize a non-frame parameter

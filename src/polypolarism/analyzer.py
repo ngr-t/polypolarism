@@ -49,7 +49,7 @@ from polypolarism.compat.polars_api import (
     parse_enum_call,
     time_unit_refines,
 )
-from polypolarism.compat.profile import pandera_profile, polars_profile
+from polypolarism.compat.profile import polars_profile
 from polypolarism.diagnostics import (
     ALL_NULL_AGGREGATION,
     ANNOTATION_CONFLICT,
@@ -3216,7 +3216,9 @@ class _RemovedApiCheck:
         else:
             call_desc = f".{kind}.{method}()"
         if method_hint is not None:
-            self._report_removed(node, method, f"`{call_desc}` was removed in polars 2.0; {method_hint}")
+            self._report_removed(
+                node, method, f"`{call_desc}` was removed in polars 2.0; {method_hint}"
+            )
             return True
         for kw in node.keywords:
             kw_hint = REMOVED_2_0_KWARGS.get((kind, method), {}).get(kw.arg or "")
@@ -4719,10 +4721,7 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                     and not receiver_inner.open
                 ):
                     n_fields = len(receiver_inner.fields)
-                    if (
-                        polars_profile().rename_fields_exact_count
-                        and len(new_names) != n_fields
-                    ):
+                    if polars_profile().rename_fields_exact_count and len(new_names) != n_fields:
                         # polars 2.x raises SchemaError instead of zipping
                         # (probed 2.1.0, both fewer and surplus names).
                         self.errors.append(

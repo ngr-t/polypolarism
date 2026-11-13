@@ -130,7 +130,9 @@ class TestSignedUInt64Supertype:
         with use_profiles(polars=POLARS_2_X):
             assert supertype(Int64(), UInt32()) == Int64()
 
-    @pytest.mark.parametrize(("profile", "expected"), [(POLARS_1_X, "Float64"), (POLARS_2_X, "Int128")])
+    @pytest.mark.parametrize(
+        ("profile", "expected"), [(POLARS_1_X, "Float64"), (POLARS_2_X, "Int128")]
+    )
     def test_arithmetic(self, profile, expected) -> None:
         a = _analyze(
             "a: pl.Int64\nb: pl.UInt64",
@@ -158,7 +160,7 @@ class TestRemovedApi:
         [
             'return df.melt(id_vars="a", value_vars="t")',
             "return df.with_row_count()",
-            'return df.lazy().fetch(1)',
+            "return df.lazy().fetch(1)",
             'return df.group_by("a").count()',
             'return df.select(pl.col("l").flatten())',
             'return df.select(pl.col("a").where(pl.col("a") > 1))',
@@ -170,7 +172,7 @@ class TestRemovedApi:
             'return df.top_k(1, by="a", descending=True)',
             'return df.select(pl.col("a").rolling_mean(2, min_periods=1))',
             'return df.select(pl.col("a").replace({1: 2}, default=0))',
-            'return df.lazy().collect(streaming=True)',
+            "return df.lazy().collect(streaming=True)",
         ],
     )
     def test_removed_on_2x_only(self, body: str) -> None:
@@ -296,3 +298,72 @@ class TestEntropyReceivers:
         body = 'return df.select(pl.col("c").entropy())'
         assert _analyze("c: pl.Boolean", body, polars=POLARS_2_X).errors == []
         assert _analyze("c: pl.Boolean", body, polars=POLARS_1_X).errors
+
+
+# ---------------------------------------------------------------------------
+# Annotated[pl.<Dtype>, ...] arity: polars signature x pandera strictness
+# (probed matrix: polars 1.44.2 / 2.1.0 x pandera 0.33.1 / 0.35.0 / 0.36.0)
+# ---------------------------------------------------------------------------
+_ARITY_CASES = [
+    # (annotation, {(polars, pandera): broken?})
+    (
+        "Annotated[pl.Array, pl.Int64, 2]",
+        {"1/old": True, "1/new": False, "2/old": False, "2/new": False},
+    ),
+    (
+        "Annotated[pl.Array, pl.Int64, 2, None]",
+        {"1/old": False, "1/new": False, "2/old": True, "2/new": True},
+    ),
+    ("Annotated[pl.Array, pl.Int64]", {"1/old": True, "1/new": True, "2/old": True, "2/new": True}),
+    (
+        "Annotated[pl.Datetime, 'us']",
+        {"1/old": True, "1/new": False, "2/old": True, "2/new": False},
+    ),
+    ("Annotated[pl.Decimal, 10]", {"1/old": True, "1/new": False, "2/old": True, "2/new": False}),
+    (
+        "Annotated[pl.Categorical, None]",
+        {"1/old": True, "1/new": False, "2/old": False, "2/new": False},
+    ),
+    (
+        "Annotated[pl.Categorical, None, 'lexical']",
+        {"1/old": False, "1/new": False, "2/old": True, "2/new": True},
+    ),
+    (
+        "Annotated[pl.Duration, 'ms']",
+        {"1/old": False, "1/new": False, "2/old": False, "2/new": False},
+    ),
+    ("Annotated[pl.Int64, 3]", {"1/old": True, "1/new": True, "2/old": True, "2/new": True}),
+]
+_PROFILE_KEYS = {
+    "1/old": (POLARS_1_X, PANDERA_PRE_0_36),
+    "1/new": (POLARS_1_X, PANDERA_0_36),
+    "2/old": (POLARS_2_X, PANDERA_PRE_0_36),
+    "2/new": (POLARS_2_X, PANDERA_0_36),
+}
+
+
+class TestAnnotatedArity:
+    @pytest.mark.parametrize(
+        ("annotation", "key", "broken"),
+        [(ann, key, broken) for ann, cells in _ARITY_CASES for key, broken in cells.items()],
+    )
+    def test_matrix(self, annotation: str, key: str, broken: bool) -> None:
+        import ast
+
+        from polypolarism.pandera_dtype import annotated_arity_error
+
+        polars, pandera = _PROFILE_KEYS[key]
+        node = ast.parse(annotation, mode="eval").body
+        with use_profiles(polars=polars, pandera=pandera):
+            detail = annotated_arity_error(node)
+        assert (detail is not None) is broken, (annotation, key, detail)
+
+    def test_lenient_message_states_range(self) -> None:
+        import ast
+
+        from polypolarism.pandera_dtype import annotated_arity_error
+
+        node = ast.parse("Annotated[pl.Array, pl.Int64, 2, None]", mode="eval").body
+        with use_profiles(polars=POLARS_2_X, pandera=PANDERA_0_36):
+            detail = annotated_arity_error(node)
+        assert detail is not None and "inner, shape" in detail and "width" not in detail

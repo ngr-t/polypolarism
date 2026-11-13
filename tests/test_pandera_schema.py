@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import textwrap
 
+import pytest
+
 from polypolarism.pandera_schema import collect_schemas
 from polypolarism.types import (
     ColumnSpec,
@@ -369,6 +371,8 @@ class TestToFrameType:
         assert registry.to_frame_type("Unknown") is None
 
 
+@pytest.mark.polars1
+@pytest.mark.pandera_pre036  # arity rules probed on pandera 0.31 / polars 1.41 (ADR-0011)
 class TestDefinitionErrors:
     """Issue #69: a field annotation with the wrong ``Annotated`` metadata
     arity makes pandera raise TypeError the first time the schema is used.
@@ -553,6 +557,8 @@ class TestUnrecognizedAnnotationDegrade:
         assert child.definition_warnings == {}
         assert child.columns["mystery"] == ColumnSpec(Int64(), required=True)
 
+    @pytest.mark.polars1
+    @pytest.mark.pandera_pre036
     def test_arity_broken_field_is_not_double_reported(self):
         # A wrong-arity ``Annotated`` form already carries the pple-broken-schema-annotation
         # verdict (issue #69) — it must not ALSO get a pplw-unrecognized-annotation warning.

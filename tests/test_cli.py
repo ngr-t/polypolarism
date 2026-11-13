@@ -833,6 +833,5 @@ class TestVersionProfileSelection:
         # Detection skipped -> newest profile, despite the 1.x lockfile.
         assert main(["--no-color", "--no-version-check", str(target)]) == 1
         assert (
-            main(["--no-color", "--no-version-check", "--polars-version", "1.44", str(target)])
-            == 0
+            main(["--no-color", "--no-version-check", "--polars-version", "1.44", str(target)]) == 0
         )

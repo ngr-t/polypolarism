@@ -53,6 +53,7 @@ PROFILE_DIRS: dict[str, tuple[PolarsProfile | None, PanderaProfile | None]] = {
     "": (None, None),
     "polars1": (POLARS_1_X, None),
     "pandera_pre036": (None, PANDERA_PRE_0_36),
+    "polars1_pandera_pre036": (POLARS_1_X, PANDERA_PRE_0_36),
 }
 
 
@@ -63,6 +64,8 @@ def category_dirs() -> list[tuple[str, str, Path]]:
         for profile_dir in PROFILE_DIRS
         for category in CATEGORIES
     ]
+
+
 UPDATE = os.environ.get("POLYPOLARISM_UPDATE_EXPECTED") == "1"
 
 DIAGNOSTIC_CODE = re.compile(r"ppl[ew]-[a-z-]+")

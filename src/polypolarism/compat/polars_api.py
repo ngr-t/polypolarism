@@ -34,7 +34,6 @@ the policy that motivates the centralization.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from polypolarism.types import (

@@ -2844,7 +2844,11 @@ class TestM5RollingNullability:
 
     @pytest.mark.parametrize(
         "kwargs",
-        ["min_samples=1", "min_samples=0", pytest.param("min_periods=1", marks=pytest.mark.polars1)],
+        [
+            "min_samples=1",
+            "min_samples=0",
+            pytest.param("min_periods=1", marks=pytest.mark.polars1),
+        ],
     )
     def test_rolling_mean_min_samples_one_total(self, kwargs: str):
         # min_samples<=1 -> every window has enough values (probed); the
@@ -3326,7 +3330,9 @@ class TestNumericElementwiseStrictDtypes:
             ("neg()", Duration()),
             ("neg()", Decimal(10, 2)),
             # shrink_dtype is a deprecated no-op: any dtype, identity.
-            pytest.param("shrink_dtype()", Utf8(), marks=pytest.mark.polars1),  # removed in polars 2.0
+            pytest.param(
+                "shrink_dtype()", Utf8(), marks=pytest.mark.polars1
+            ),  # removed in polars 2.0
         ],
         ids=lambda p: str(p),
     )
@@ -13391,6 +13397,8 @@ class TestDtEpochTimeUnit:
         assert analyzer.var_types["out"].columns["e"].dtype == Int64()
 
 
+@pytest.mark.polars1
+@pytest.mark.pandera_pre036  # arity rules probed on pandera 0.31 / polars 1.41 (ADR-0011)
 class TestSchemaDefinitionErrors:
     """Issue #69 (pple-broken-schema-annotation): a function referencing a schema whose ``Annotated``
     field arity provably crashes pandera is dead on arrival — the deferred
