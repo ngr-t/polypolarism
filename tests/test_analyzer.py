@@ -2842,7 +2842,10 @@ class TestM5RollingNullability:
         )
         assert ft.columns["q"].dtype == Nullable(Float64())
 
-    @pytest.mark.parametrize("kwargs", ["min_samples=1", "min_samples=0", "min_periods=1"])
+    @pytest.mark.parametrize(
+        "kwargs",
+        ["min_samples=1", "min_samples=0", pytest.param("min_periods=1", marks=pytest.mark.polars1)],
+    )
     def test_rolling_mean_min_samples_one_total(self, kwargs: str):
         # min_samples<=1 -> every window has enough values (probed); the
         # deprecated pre-1.21 spelling min_periods= still works.
@@ -3323,7 +3326,7 @@ class TestNumericElementwiseStrictDtypes:
             ("neg()", Duration()),
             ("neg()", Decimal(10, 2)),
             # shrink_dtype is a deprecated no-op: any dtype, identity.
-            ("shrink_dtype()", Utf8()),
+            pytest.param("shrink_dtype()", Utf8(), marks=pytest.mark.polars1),  # removed in polars 2.0
         ],
         ids=lambda p: str(p),
     )
@@ -4443,6 +4446,7 @@ class TestAggUdfImplicitListWrap:
         )
         assert ft.columns["x"].dtype == ListT(Float64())
 
+    @pytest.mark.polars1  # returns_scalar= was removed in polars 2.0
     def test_map_elements_returns_scalar_true_is_ignored(self):
         # ``returns_scalar`` on map_elements is deprecated (1.32.0) and has
         # no effect — probed on 1.41.2 and 1.37.0: still List(Float64).
@@ -8839,8 +8843,10 @@ class TestNamespaceReceiverDtype:
             'pl.col("q").arr.sum()',
             'pl.col("q").arr.len()',
             # Issue #54: `.cat` on Categorical / Enum is valid.
-            'pl.col("cat").cat.get_categories()',
-            'pl.col("en").cat.get_categories()',
+            # (get_categories was removed in polars 2.0.)
+            pytest.param('pl.col("cat").cat.get_categories()', marks=pytest.mark.polars1),
+            pytest.param('pl.col("en").cat.get_categories()', marks=pytest.mark.polars1),
+            'pl.col("cat").cat.len_bytes()',
             # Bare ``pl.Struct`` is an OPEN struct (backlog C-9): the
             # struct-ness is provable, so `.struct` is accepted and field
             # lookups get assumption semantics.
@@ -9368,8 +9374,9 @@ class TestCatNamespaceReturns:
     @pytest.mark.parametrize(
         ("expr", "expected"),
         [
-            ('pl.col("c").cat.get_categories()', Utf8()),
-            ('pl.col("e").cat.get_categories()', Utf8()),
+            # get_categories exists on polars 1.x only (removed in 2.0).
+            pytest.param('pl.col("c").cat.get_categories()', Utf8(), marks=pytest.mark.polars1),
+            pytest.param('pl.col("e").cat.get_categories()', Utf8(), marks=pytest.mark.polars1),
             ('pl.col("c").cat.len_bytes()', UInt32()),
             ('pl.col("c").cat.len_chars()', UInt32()),
             ('pl.col("c").cat.starts_with("a")', Boolean()),
@@ -9379,7 +9386,7 @@ class TestCatNamespaceReturns:
             ('pl.col("c").cat.some_future_method()', Unknown()),
             # get_categories is length-changing and never null — the
             # receiver's nullability is NOT inherited (probed).
-            ('pl.col("n").cat.get_categories()', Utf8()),
+            pytest.param('pl.col("n").cat.get_categories()', Utf8(), marks=pytest.mark.polars1),
             # Per-row methods keep the receiver's nullability.
             ('pl.col("n").cat.len_chars()', Nullable(UInt32())),
         ],

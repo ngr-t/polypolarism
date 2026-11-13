@@ -32,6 +32,9 @@ from polypolarism.compat.polars_api import (
     LAZY_SCAN_FUNCTIONS,
     LIST_NAMESPACE_ELEMENT_RETURN,
     LIST_NAMESPACE_PRESERVING,
+    REMOVED_2_0_JOIN_HOW,
+    REMOVED_2_0_KWARGS,
+    REMOVED_2_0_METHODS,
     STR_NAMESPACE_RETURN,
     TIME_UNITS,
     ContainerAggInvalid,
@@ -46,6 +49,7 @@ from polypolarism.compat.polars_api import (
     parse_enum_call,
     time_unit_refines,
 )
+from polypolarism.compat.profile import pandera_profile, polars_profile
 from polypolarism.diagnostics import (
     ALL_NULL_AGGREGATION,
     ANNOTATION_CONFLICT,
@@ -68,6 +72,7 @@ from polypolarism.diagnostics import (
     MISSING_RETURN_DTYPE,
     NON_BOOLEAN_PREDICATE,
     NON_NUMERIC_OPERAND,
+    REMOVED_API,
     ROWPOLY_NOT_PRESERVED,
     ROWPOLY_NOT_THREADED,
     UNBACKED_NARROWING,
@@ -3184,7 +3189,64 @@ def _schema_definition_warning(schema_name: str, schema_registry: SchemaRegistry
     )
 
 
-class ExpressionAnalyzer(ast.NodeVisitor):
+class _RemovedApiCheck:
+    """pple-removed-api reporting shared by the expression and body analyzers."""
+
+    errors: list[str]
+    _reported_removed: set[tuple[int, int, str]]
+
+    def _check_removed_api(self, kind: str, method: str, node: ast.Call) -> bool:
+        """pple-removed-api for a method / keyword argument polars 2.0 removed.
+
+        ``kind`` is the receiver kind keying ``REMOVED_2_0_METHODS`` /
+        ``REMOVED_2_0_KWARGS`` (``"frame"``, ``"group_by"``, ``"expr"`` or a
+        namespace name). Silent under the 1.x profile, where these are only
+        deprecated. Returns True when the METHOD itself is removed — the
+        caller then stops analyzing the call (one clear error; the result
+        degrades) — and False otherwise, including when only a keyword
+        argument was flagged (the call's shape is unaffected).
+        """
+        if not polars_profile().removed_2_0_methods:
+            return False
+        method_hint = REMOVED_2_0_METHODS.get((kind, method))
+        if kind == "group_by":
+            call_desc = f"group_by(...).{method}()"
+        elif kind in ("frame", "expr"):
+            call_desc = f".{method}()"
+        else:
+            call_desc = f".{kind}.{method}()"
+        if method_hint is not None:
+            self._report_removed(node, method, f"`{call_desc}` was removed in polars 2.0; {method_hint}")
+            return True
+        for kw in node.keywords:
+            kw_hint = REMOVED_2_0_KWARGS.get((kind, method), {}).get(kw.arg or "")
+            if kw_hint is not None:
+                self._report_removed(
+                    node,
+                    f"{method}:{kw.arg}",
+                    f"the `{kw.arg}=` argument of `{call_desc}` was removed in polars 2.0; {kw_hint}",
+                )
+            if kind == "frame" and method == "join" and kw.arg == "how":
+                how = _str_constant(kw.value)
+                if how in REMOVED_2_0_JOIN_HOW:
+                    self._report_removed(
+                        node,
+                        "join:how",
+                        f'`join(how="{how}")` was removed in polars 2.0; {REMOVED_2_0_JOIN_HOW[how]}',
+                    )
+        return False
+
+    def _report_removed(self, node: ast.Call, key: str, message: str) -> None:
+        dedup = (node.lineno, node.col_offset, key)
+        if dedup in self._reported_removed:
+            return
+        self._reported_removed.add(dedup)
+        self.errors.append(
+            tag(REMOVED_API, f"{message} — calling it raises at runtime on polars 2.x")
+        )
+
+
+class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
     """Analyze expressions to infer their types and output column names."""
 
     def __init__(
@@ -3199,6 +3261,8 @@ class ExpressionAnalyzer(ast.NodeVisitor):
     ):
         self.current_frame = current_frame
         self.errors: list[str] = []
+        # (lineno, col_offset, what) already reported as pple-removed-api.
+        self._reported_removed: set[tuple[int, int, str]] = set()
         # Pandera schema registry, passed in by the body analyzer so a pple-undeclared-column
         # island column-not-found can build its quick-fix object (Batch B,
         # Request 2). ``None`` when standalone — the fix is simply omitted.
@@ -5189,6 +5253,8 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                     )
                     # One clear error; the output column degrades to Unknown.
                     return col_name, None
+            if self._check_removed_api(ns, method, node):
+                return col_name, None
             # Struct.field needs the field name (positional arg) — pass the
             # whole call node so the dispatcher can look at it.
             ns_result = self._dispatch_namespace_method(ns, method, col_type, node)
@@ -5239,6 +5305,9 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                 )
             # Receiver wasn't recognised — bail out.
             return None
+
+        if self._check_removed_api("expr", method, node):
+            return receiver_name, None
 
         # ``is_in``: validate the element dtype against the receiver dtype
         # (issue #33) before falling through to the Boolean predicate path.
@@ -6014,7 +6083,7 @@ def _intersect_frame_types(a: FrameType, b: FrameType) -> FrameType:
     )
 
 
-class FunctionBodyAnalyzer(ast.NodeVisitor):
+class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
     """Analyze a function body to track DataFrame types."""
 
     def __init__(
@@ -6104,6 +6173,8 @@ class FunctionBodyAnalyzer(ast.NodeVisitor):
         # its laziness and inside ``_infer_agg_call``), and the warning must
         # fire once per source call, not once per analysis.
         self._warned_frame_calls: set[tuple[int, int, str]] = set()
+        # Same dedup for pple-removed-api: (lineno, col_offset, what).
+        self._reported_removed: set[tuple[int, int, str]] = set()
 
     def _note_schema_use(self, schema_name: str) -> None:
         """Flag pple-broken-schema-annotation when a body site references a runtime-broken schema.
@@ -6966,6 +7037,7 @@ class FunctionBodyAnalyzer(ast.NodeVisitor):
             # but flip ``is_lazy`` so downstream eager/lazy validation works.
             if method_name in ("collect", "collect_async", "collect_batches"):
                 receiver_type = self._infer_expr_type(receiver)
+                self._check_removed_api("frame", method_name, node)
                 if receiver_type is not None and not receiver_type.is_lazy:
                     self.errors.append(
                         tag(
@@ -7016,9 +7088,20 @@ class FunctionBodyAnalyzer(ast.NodeVisitor):
                 )
                 return None
 
+            # GroupBy shortcut methods removed in 2.0 (``group_by(...).count()``).
+            if (
+                isinstance(receiver, ast.Call)
+                and isinstance(receiver.func, ast.Attribute)
+                and receiver.func.attr in ("group_by", "group_by_dynamic", "rolling")
+                and self._check_removed_api("group_by", method_name, node)
+            ):
+                return None
+
             # Handle other DataFrame methods
             receiver_type = self._infer_expr_type(receiver)
             if receiver_type is not None:
+                if self._check_removed_api("frame", method_name, node):
+                    return None
                 self._validate_eager_lazy_method(method_name, receiver_type, node)
             if receiver_type:
                 # All of these helpers operate on column shape only; the

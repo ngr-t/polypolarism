@@ -3,6 +3,7 @@
 from typing import Any
 
 from polypolarism.compat.polars_api import coarser_time_unit
+from polypolarism.compat.profile import polars_profile
 from polypolarism.types import (
     Array,
     Binary,
@@ -398,7 +399,7 @@ def unify_types(left: DataType, right: DataType) -> DataType:
 #
 #     Int64 + String   -> String       Boolean + Int64   -> Int64
 #     Int32 + Float32  -> Float64      Int8 + Float32    -> Float32
-#     Int64 + UInt64   -> Float64      Int8 + UInt8      -> Int16
+#     Int64 + UInt64   -> Float64 (Int128 on polars 2.x)    Int8 + UInt8 -> Int16
 #     Date + Datetime  -> Datetime     Date + Int64      -> Int64
 #     Duration + Int64 -> Int64        Null + Int64      -> Int64 (rows null)
 #     List(i64) + List(str) -> List(String)
@@ -473,7 +474,10 @@ def _numeric_supertype(left: DataType, right: DataType) -> DataType:
     needed = max(_SIGNED_INT_WIDTH[signed_t], 2 * _UNSIGNED_INT_WIDTH[unsigned_t])
     if needed <= 64:
         return _SIGNED_BY_WIDTH[needed]()
-    return Float64()  # probed: signed(<=64) + UInt64 -> Float64
+    # probed: signed(<=64) + UInt64 -> Float64 on polars 1.x, Int128 on 2.x
+    if polars_profile().signed_uint64_supertype_int128:
+        return Int128()
+    return Float64()
 
 
 def _supertype_base(left: DataType, right: DataType) -> DataType | None:

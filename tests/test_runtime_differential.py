@@ -14,8 +14,11 @@ This module closes the loop.  For every top-level fixture function with
 
 1. synthesizes a small input frame per parameter from the Pandera model,
 2. calls the function (awaiting awaitables, in a tmp cwd), and
-3. compares the runtime outcome against the per-function *static* verdict
-   parsed from the fixture's ``.expected`` golden file:
+3. compares the runtime outcome against the per-function *static* verdict,
+   computed by ``check_file`` under the polars / pandera profiles matching
+   the INSTALLED versions (ADR-0011) — so the same corpus cross-checks
+   whichever polars major the environment runs, including fixtures pinned to
+   another profile directory (``tests/fixtures/polars1/`` ...):
 
    * static ``OK`` / ``WARN``  -> the call must not raise, and the declared
      return model (if any) must validate against the result;
@@ -34,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import inspect
+import itertools
 import re
 import sys
 import typing
@@ -57,6 +61,10 @@ from pandera.typing.polars import LazyFrame as PanderaLazyFrame  # noqa: E402
 from polars.datatypes import DataTypeClass  # noqa: E402
 from polars.exceptions import PanicException  # noqa: E402
 
+from polypolarism.cli import check_file  # noqa: E402
+from polypolarism.compat.profile import profiles_for, use_profiles  # noqa: E402
+from polypolarism.version_check import detect_versions  # noqa: E402
+
 # Patito frontend (ADR-0010): present in the ``runtime`` dependency group so the
 # harness can synthesize/validate Patito fixtures against real patito. Guarded
 # so the pandera differential suite still runs if patito is somehow absent
@@ -70,6 +78,12 @@ pytestmark = pytest.mark.runtime
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 CATEGORIES = ("valid", "invalid")
+# Default-profile categories live directly under FIXTURES_DIR; version-pinned
+# ones under a profile directory (see test_fixtures.PROFILE_DIRS).
+PROFILE_DIRS = ("", "polars1", "pandera_pre036")
+
+# The profiles matching the polars / pandera this harness executes against.
+INSTALLED_PROFILES = profiles_for(detect_versions(None))
 N_ROWS = 3
 
 # pandera warns "'X' support is not guaranteed" for landmark dtypes
@@ -576,7 +590,7 @@ def _is_patito_model(model: Any) -> bool:
 
 
 def _synthesize_patito_frame(model: Any, offset: int = 0) -> pl.DataFrame:
-    """Synthesize an input frame for a Patito model via ``Model.examples``.
+    """Synthesize an input frame for a Patito model via ``Model.example``.
 
     patito generates a valid dummy row honoring the model's dtypes (including
     nested-model structs and ``Field(dtype=...)`` overrides — probed). A single
@@ -584,13 +598,13 @@ def _synthesize_patito_frame(model: Any, offset: int = 0) -> pl.DataFrame:
     present) is varied so the body sees distinct rows. The Patito fixtures do
     not join, so partial-key overlap is unneeded.
 
-    Only the zero-argument ``examples()`` is used: passing a multi-row column
-    makes patito mix it with length-1 Series for the remaining columns, which
-    polars >= 1.44 no longer broadcasts (``ShapeError``).
+    The row comes from ``Model.example()`` (a pydantic instance), NOT
+    ``Model.examples()``: the latter mixes length-1 Series into a height-0
+    frame, which polars >= 1.44 refuses to broadcast for multi-row input and
+    polars 2.x refuses even for the zero-argument call (JakobGM/patito#168).
     """
-    # ``examples`` returns a model-bound patito DataFrame subclass; hand the
-    # plain polars frame to the function under test.
-    frame = pl.concat([pl.DataFrame(model.examples())] * N_ROWS)
+    row = model.example().model_dump()
+    frame = pl.DataFrame([row] * N_ROWS, schema=model.dtypes, orient="row")
     int_col = next(
         (name for name, dtype in model.dtypes.items() if dtype.is_integer()),
         None,
@@ -680,16 +694,18 @@ def _validate_return(model: Any, result: Any) -> None:
 # ---------------------------------------------------------------------------
 # Case discovery
 # ---------------------------------------------------------------------------
-VERDICT_RE = re.compile(r"^(?P<name>\w+): (?P<status>OK|FAIL|WARN)$", re.MULTILINE)
 
 
-def _parse_golden(path: Path) -> dict[str, str]:
-    text = path.with_suffix(".expected").read_text()
-    return {m.group("name"): m.group("status") for m in VERDICT_RE.finditer(text)}
+def _static_verdicts(path: Path) -> dict[str, str]:
+    """Per-function static verdict under the installed versions' profiles."""
+    polars_profile, pandera_profile = INSTALLED_PROFILES
+    with use_profiles(polars=polars_profile, pandera=pandera_profile):
+        results = check_file(path)
+    return {r.function_name: "OK" if r.passed else "FAIL" for r in results}
 
 
-def _load_fixture_module(path: Path, category: str) -> ModuleType:
-    name = f"_runtime_diff_{category}_{path.stem}"
+def _load_fixture_module(path: Path, fixture_key: str) -> ModuleType:
+    name = "_runtime_diff_" + re.sub(r"\W", "_", fixture_key.removesuffix(".py"))
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -702,7 +718,7 @@ def _load_fixture_module(path: Path, category: str) -> ModuleType:
 
 @dataclass(frozen=True)
 class Case:
-    fixture_key: str  # "valid/foo.py"
+    fixture_key: str  # "valid/foo.py", "polars1/valid/foo.py"
     func_name: str
     static_passed: bool  # OK/WARN vs FAIL
 
@@ -718,9 +734,9 @@ def _collect_cases() -> tuple[list[Case], dict[str, str]]:
     """Return (runnable cases, {case_key: skip reason})."""
     cases: list[Case] = []
     skipped: dict[str, str] = {}
-    for category in CATEGORIES:
-        for path in sorted((FIXTURES_DIR / category).glob("*.py")):
-            fixture_key = f"{category}/{path.name}"
+    for profile_dir, category in itertools.product(PROFILE_DIRS, CATEGORIES):
+        for path in sorted((FIXTURES_DIR / profile_dir / category).glob("*.py")):
+            fixture_key = str(path.relative_to(FIXTURES_DIR))
             # Whole-fixture skips must be honored BEFORE import: some
             # fixtures (e.g. invalid/dtype_annotated_no_metadata.py) cannot
             # be imported at all — the import-time crash is the static
@@ -729,9 +745,9 @@ def _collect_cases() -> tuple[list[Case], dict[str, str]]:
             if fixture_reason is not None:
                 skipped[fixture_key] = fixture_reason
                 continue
-            module = _load_fixture_module(path, category)
+            module = _load_fixture_module(path, fixture_key)
             _MODULES[fixture_key] = module
-            verdicts = _parse_golden(path)
+            verdicts = _static_verdicts(path)
             for func_name, fn in inspect.getmembers(module, inspect.isfunction):
                 if fn.__module__ != module.__name__:
                     continue

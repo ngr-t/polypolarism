@@ -2,6 +2,8 @@
 
 import textwrap
 
+import pytest
+
 from polypolarism.analyzer import FunctionAnalysis
 from polypolarism.checker import (
     ExtraColumn,
@@ -942,6 +944,7 @@ class TestArrayCatEndToEnd:
             for e in result.errors
         )
 
+    @pytest.mark.polars1  # uses cat.get_categories (removed in polars 2.0)
     def test_cat_on_categorical_passes(self):
         source = self.HEADER + textwrap.dedent("""
             class CatsOut(pa.DataFrameModel):

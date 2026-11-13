@@ -1,0 +1,14 @@
+row_count: FAIL
+  error: [pple-removed-api] `.with_row_count()` was removed in polars 2.0; use `with_row_index()` (the default column name is now "index", not "row_nr") — calling it raises at runtime on polars 2.x
+group_count: FAIL
+  error: [pple-removed-api] `group_by(...).count()` was removed in polars 2.0; use `len()` — calling it raises at runtime on polars 2.x
+categories: FAIL
+  error: [pple-removed-api] `.cat.get_categories()` was removed in polars 2.0; use `unique()`, or `dtype.categories` for an Enum — calling it raises at runtime on polars 2.x
+where_filter: FAIL
+  error: [pple-removed-api] `.where()` was removed in polars 2.0; use `filter()` — calling it raises at runtime on polars 2.x
+join_nulls: FAIL
+  error: [pple-removed-api] the `join_nulls=` argument of `.join()` was removed in polars 2.0; renamed to `nulls_equal=` — calling it raises at runtime on polars 2.x
+outer_join: FAIL
+  error: [pple-removed-api] `join(how="outer")` was removed in polars 2.0; use `how="full"` — calling it raises at runtime on polars 2.x
+rolling_min_periods: FAIL
+  error: [pple-removed-api] the `min_periods=` argument of `.rolling_mean()` was removed in polars 2.0; use `min_samples=` — calling it raises at runtime on polars 2.x

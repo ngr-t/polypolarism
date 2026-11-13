@@ -23,8 +23,9 @@ recognizes:
   in ``ops/groupby.py``.)
 - ``METHOD_ALIASES`` + ``canonicalize_method`` — rename / variant
   canonicalization applied before dispatch (``select_seq`` → ``select``).
-- ``PolarsProfile`` / ``POLARS_1_X`` — version-conditional behavior
-  scaffold (no fields yet).
+
+Version-conditional behavior (polars 1.x vs 2.x) is selected through
+``compat.profile`` (ADR-0011), not encoded in these tables.
 
 See ADR-0001 (``docs/adr/0001-polars-pandera-version-support.md``) for
 the policy that motivates the centralization.
@@ -69,26 +70,6 @@ from polypolarism.types import List as ListT
 
 if TYPE_CHECKING:
     from polypolarism.ops.groupby import AggFunction
-
-
-@dataclass(frozen=True)
-class PolarsProfile:
-    """Version-conditional behavior knobs.
-
-    ADR-0001 ships this as a name-only scaffold. Fields get added when a
-    real fixture exposes a divergence between supported minors that the
-    analyzer cares about — speculative fields rot. The selection
-    mechanism (``--polars-version`` / ``[tool.polypolarism]``) is wired in
-    `version_check.py`; the *consumption* path (analyzer dispatch
-    branching on profile fields) doesn't exist yet because there are no
-    fields to branch on.
-    """
-
-    name: str
-
-
-POLARS_1_X = PolarsProfile(name="1.x")
-DEFAULT_POLARS_PROFILE = POLARS_1_X
 
 
 # Polars' own ``pl.Decimal()`` defaults (precision=38, scale=0). Used when
@@ -1206,3 +1187,95 @@ def _AGG_NAME_MAP_CACHE() -> dict[str, AggFunction]:  # noqa: N802
     if _AGG_NAME_MAP_INSTANCE is None:
         _AGG_NAME_MAP_INSTANCE = _build_agg_name_map()
     return _AGG_NAME_MAP_INSTANCE
+
+
+# ---------------------------------------------------------------------------
+# API removed in polars 2.0 (ADR-0011)
+#
+# Calling any of these under the 2.x profile is a guaranteed runtime
+# ``AttributeRemovedError`` / ``ArgumentRemovedError`` (both subclasses of the
+# builtin AttributeError / TypeError), reported as pple-removed-api. Under the
+# 1.x profile they are merely deprecated and analyzed as before. Source: the
+# "Removal of deprecated functionality" table of the polars 2 upgrade guide;
+# only entries an AST call site can express are listed, and every entry was
+# probed to work on 1.44.2 and raise on 2.1.0.
+#
+# Keys are ``(receiver kind, method)``: ``"frame"`` (DataFrame / LazyFrame),
+# ``"group_by"`` (the GroupBy object), ``"expr"`` (an expression) or a
+# sub-namespace name (``"str"``, ``"cat"`` ...). Values are the replacement
+# hint shown to the user.
+# ---------------------------------------------------------------------------
+REMOVED_2_0_METHODS: dict[tuple[str, str], str] = {
+    ("frame", "melt"): "use `unpivot(index=..., on=...)`",
+    ("frame", "with_row_count"): (
+        'use `with_row_index()` (the default column name is now "index", not "row_nr")'
+    ),
+    ("frame", "approx_n_unique"): "use `select(pl.all().approx_n_unique())`",
+    ("frame", "fetch"): "use `head(n).collect()`",
+    ("frame", "profile"): "no replacement (misleading under the streaming engine)",
+    ("frame", "with_context"): 'use `pl.concat(..., how="horizontal")`',
+    ("group_by", "count"): "use `len()`",
+    ("expr", "flatten"): "use `list.explode(keep_nulls=False, empty_as_null=False)`",
+    ("expr", "rechunk"): "call `rechunk()` on the collected frame",
+    ("expr", "where"): "use `filter()`",
+    ("expr", "shrink_dtype"): "use `Series.shrink_dtype()` after collecting",
+    ("expr", "agg_groups"): 'use `with_row_index().group_by(...).agg(pl.col("index"))`',
+    ("cat", "get_categories"): "use `unique()`, or `dtype.categories` for an Enum",
+    ("dt", "datetime"): "use `dt.replace_time_zone(None)`",
+    ("dt", "with_time_unit"): "cast to `Int64`, then to the desired dtype",
+    ("str", "explode"): '`str.split("").explode()`',
+    ("str", "concat"): '`str.join()` (the default delimiter is now "", not "-")',
+}
+
+# Keyword arguments removed in 2.0, per ``(receiver kind, method)``:
+# ``{kwarg: replacement hint}``.
+REMOVED_2_0_KWARGS: dict[tuple[str, str], dict[str, str]] = {
+    ("frame", "join"): {"join_nulls": "renamed to `nulls_equal=`"},
+    ("frame", "pivot"): {"columns": "use `on=`"},
+    ("frame", "top_k"): {"descending": "use `reverse=`"},
+    ("frame", "bottom_k"): {"descending": "use `reverse=`"},
+    ("frame", "rolling"): {"by": "use `group_by=`"},
+    ("frame", "group_by_dynamic"): {"by": "use `group_by=`"},
+    ("frame", "upsample"): {"by": "use `group_by=`"},
+    ("frame", "collect"): {"streaming": 'use `engine="streaming"`'},
+    ("frame", "collect_async"): {"streaming": 'use `engine="streaming"`'},
+    ("frame", "unpivot"): {"streamable": "drop it (it had no effect)"},
+    ("expr", "replace"): {
+        "default": "use `replace_strict()`",
+        "return_dtype": "use `replace_strict()`",
+    },
+    ("expr", "map_elements"): {"returns_scalar": "drop it"},
+    **{
+        ("expr", f"rolling_{agg}"): {"min_periods": "use `min_samples=`"}
+        for agg in (
+            "min",
+            "max",
+            "mean",
+            "sum",
+            "std",
+            "var",
+            "median",
+            "quantile",
+            "map",
+            "min_by",
+            "max_by",
+            "mean_by",
+            "sum_by",
+            "std_by",
+            "var_by",
+            "median_by",
+            "quantile_by",
+        )
+    },
+    ("list", "to_struct"): {
+        "n_field_strategy": "use `fields=`",
+        "upper_bound": "use `fields=`",
+    },
+}
+
+# ``join(how=...)`` spellings removed in 2.0 (``ValueError`` naming the
+# replacement).
+REMOVED_2_0_JOIN_HOW: dict[str, str] = {
+    "outer": 'use `how="full"`',
+    "outer_coalesce": 'use `how="full", coalesce=True`',
+}
