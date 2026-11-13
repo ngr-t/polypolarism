@@ -464,8 +464,10 @@ class TestCLIIntegration:
     def test_cli_check_directory(self):
         """CLI checks all files in a directory."""
         valid_dir = FIXTURES_DIR / "valid"
+        # Default-profile fixtures; don't let the repo's own lockfile pick
+        # the polars profile.
         result = subprocess.run(
-            [sys.executable, "-m", "polypolarism", str(valid_dir)],
+            [sys.executable, "-m", "polypolarism", "--no-version-check", str(valid_dir)],
             capture_output=True,
             text=True,
         )
@@ -778,3 +780,59 @@ def f(df: DataFrame[Sales]) -> DataFrame[Sales]:
         main()
         out = capsys.readouterr().out
         assert "trace:" not in out
+
+
+_UINT64_SOURCE = """
+import pandera.polars as pa
+import polars as pl
+from pandera.typing.polars import DataFrame
+
+class In(pa.DataFrameModel):
+    a: pl.Int64
+    b: pl.UInt64
+
+class Out(pa.DataFrameModel):
+    x: pl.Float64
+
+def f(df: DataFrame[In]) -> DataFrame[Out]:
+    return df.select(x=pl.col("a") + pl.col("b"))
+"""
+
+
+class TestVersionProfileSelection:
+    """The CLI analyzes under the profile of the detected polars version (ADR-0011).
+
+    ``Int64 + UInt64`` is Float64 on polars 1.x and Int128 on 2.x, so a
+    ``Float64`` declaration passes only under the 1.x profile.
+    """
+
+    def _project(self, tmp_path: Path, lock_polars: str | None) -> Path:
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "p"\nversion = "0"\n')
+        if lock_polars is not None:
+            (tmp_path / "uv.lock").write_text(
+                f'version = 1\n\n[[package]]\nname = "polars"\nversion = "{lock_polars}"\n'
+            )
+        target = tmp_path / "m.py"
+        target.write_text(_UINT64_SOURCE)
+        return target
+
+    def test_cli_override_selects_profile(self, tmp_path: Path) -> None:
+        target = self._project(tmp_path, None)
+        assert main(["--no-color", "--polars-version", "1.44", str(target)]) == 0
+        assert main(["--no-color", "--polars-version", "2.1", str(target)]) == 1
+
+    def test_lockfile_selects_profile(self, tmp_path: Path) -> None:
+        assert main(["--no-color", str(self._project(tmp_path / "a", "1.44.2"))]) == 0
+
+    def test_lockfile_2x(self, tmp_path: Path) -> None:
+        assert main(["--no-color", str(self._project(tmp_path / "b", "2.1.0"))]) == 1
+
+    def test_no_version_check_uses_default_unless_overridden(self, tmp_path: Path) -> None:
+        target = self._project(tmp_path, "1.44.2")
+        # Detection skipped -> newest profile, despite the 1.x lockfile.
+        assert main(["--no-color", "--no-version-check", str(target)]) == 1
+        assert (
+            main(["--no-color", "--no-version-check", "--polars-version", "1.44", str(target)])
+            == 0
+        )
