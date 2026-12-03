@@ -2501,11 +2501,11 @@ class TestCumulativeStrictDtypes:
             ("cum_prod", Decimal(10, 2)),
             ("cum_prod", ListT(Int64())),
             ("cum_prod", Null()),
-            ("cum_min", Utf8()),
+            pytest.param("cum_min", Utf8(), marks=pytest.mark.polars1),
             ("cum_min", ListT(Int64())),
             ("cum_min", Struct({"x": Int64()})),
             ("cum_min", Null()),
-            ("cum_max", Utf8()),
+            pytest.param("cum_max", Utf8(), marks=pytest.mark.polars1),
             ("cum_max", Struct({"x": Int64()})),
         ],
         ids=lambda p: str(p),
@@ -2842,7 +2842,14 @@ class TestM5RollingNullability:
         )
         assert ft.columns["q"].dtype == Nullable(Float64())
 
-    @pytest.mark.parametrize("kwargs", ["min_samples=1", "min_samples=0", "min_periods=1"])
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            "min_samples=1",
+            "min_samples=0",
+            pytest.param("min_periods=1", marks=pytest.mark.polars1),
+        ],
+    )
     def test_rolling_mean_min_samples_one_total(self, kwargs: str):
         # min_samples<=1 -> every window has enough values (probed); the
         # deprecated pre-1.21 spelling min_periods= still works.
@@ -3302,10 +3309,10 @@ class TestNumericElementwiseStrictDtypes:
         [
             # round/floor/ceil are int-identity and Decimal-preserving
             # (probed: round(1) on Decimal(10, 2) keeps precision AND scale).
-            ("round(1)", Decimal(10, 2)),
+            pytest.param("round(1)", Decimal(10, 2), marks=pytest.mark.polars1),
             ("round(1)", Float32()),
             ("round(1)", UInt128()),
-            ("floor()", Decimal(10, 2)),
+            pytest.param("floor()", Decimal(10, 2), marks=pytest.mark.polars1),
             ("ceil()", Int64()),
             # clip accepts everything physically numeric.
             ("clip(0, 1)", Date()),
@@ -3323,7 +3330,9 @@ class TestNumericElementwiseStrictDtypes:
             ("neg()", Duration()),
             ("neg()", Decimal(10, 2)),
             # shrink_dtype is a deprecated no-op: any dtype, identity.
-            ("shrink_dtype()", Utf8()),
+            pytest.param(
+                "shrink_dtype()", Utf8(), marks=pytest.mark.polars1
+            ),  # removed in polars 2.0
         ],
         ids=lambda p: str(p),
     )
@@ -3374,7 +3383,7 @@ class TestFloatReturnStrictDtypes:
             ("sqrt()", Categorical()),
             ("cbrt()", Enum()),
             ("entropy()", Utf8()),
-            ("entropy()", Boolean()),
+            pytest.param("entropy()", Boolean(), marks=pytest.mark.polars1),  # accepted on 2.x
             ("entropy()", Null()),
             ("entropy()", Array(Int64())),
         ],
@@ -3392,13 +3401,14 @@ class TestFloatReturnStrictDtypes:
         ("call", "receiver"),
         [
             # polars casts these receivers into Float64 non-strictly —
-            # accepted at runtime, so they MUST stay silent.
-            ("log()", Utf8()),
-            ("log1p()", Categorical()),
-            ("exp()", Enum()),
+            # accepted at runtime, so they MUST stay silent. polars 2.x
+            # rejects the log/exp and entropy cells (test_polars_profiles).
+            pytest.param("log()", Utf8(), marks=pytest.mark.polars1),
+            pytest.param("log1p()", Categorical(), marks=pytest.mark.polars1),
+            pytest.param("exp()", Enum(), marks=pytest.mark.polars1),
             ("sqrt()", Utf8()),
-            ("entropy()", Categorical()),
-            ("entropy()", Date()),
+            pytest.param("entropy()", Categorical(), marks=pytest.mark.polars1),
+            pytest.param("entropy()", Date(), marks=pytest.mark.polars1),
         ],
         ids=lambda p: str(p),
     )
@@ -4443,6 +4453,7 @@ class TestAggUdfImplicitListWrap:
         )
         assert ft.columns["x"].dtype == ListT(Float64())
 
+    @pytest.mark.polars1  # returns_scalar= was removed in polars 2.0
     def test_map_elements_returns_scalar_true_is_ignored(self):
         # ``returns_scalar`` on map_elements is deprecated (1.32.0) and has
         # no effect — probed on 1.41.2 and 1.37.0: still List(Float64).
@@ -4710,6 +4721,7 @@ class TestStructRenameFields:
         assert analyzer.errors == [], analyzer.errors
         assert analyzer.var_types["out"].columns["s"].dtype == Struct({"p": Int64(), "q": Utf8()})
 
+    @pytest.mark.polars1  # polars 2.x raises on a count mismatch
     def test_rename_fields_fewer_names_truncates(self):
         # Probed: polars drops the un-named trailing fields without error.
         analyzer = _run_body(
@@ -4718,6 +4730,7 @@ class TestStructRenameFields:
         assert analyzer.errors == [], analyzer.errors
         assert analyzer.var_types["out"].columns["s"].dtype == Struct({"p": Int64()})
 
+    @pytest.mark.polars1  # polars 2.x raises on a count mismatch
     def test_rename_fields_more_names_ignores_extras(self):
         # Probed: surplus names are silently ignored.
         analyzer = _run_body(
@@ -7271,8 +7284,8 @@ class TestDecimalArithmetic:
             # the one asymmetric Boolean cell that works
             ("pl.col('b') / pl.col('d')", Float64()),
             # string concat stringifies the Decimal
-            ("pl.col('d') + pl.col('s')", Utf8()),
-            ("pl.col('s') + pl.col('d')", Utf8()),
+            pytest.param("pl.col('d') + pl.col('s')", Utf8(), marks=pytest.mark.polars1),
+            pytest.param("pl.col('s') + pl.col('d')", Utf8(), marks=pytest.mark.polars1),
             # Null literal: all-null output, dtype still widens (probed)
             ("pl.col('d') + None", Nullable(Decimal(38, 2))),
             ("pl.col('d') - None", Nullable(Decimal(38, 2))),
@@ -7292,19 +7305,19 @@ class TestDecimalArithmetic:
         "expr",
         [
             # Decimal x Decimal: // % ** raise InvalidOperationError
-            "pl.col('d') // pl.col('d2')",
-            "pl.col('d') % pl.col('d2')",
+            pytest.param("pl.col('d') // pl.col('d2')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % pl.col('d2')", marks=pytest.mark.polars1),
             "pl.col('d') ** pl.col('d2')",
-            "pl.col('d') // pl.col('d4')",
+            pytest.param("pl.col('d') // pl.col('d4')", marks=pytest.mark.polars1),
             # Decimal x int: // % ** error in either order
-            "pl.col('d') // pl.col('i')",
-            "pl.col('i') // pl.col('d')",
-            "pl.col('d') % pl.col('i')",
-            "pl.col('i') % pl.col('d')",
+            pytest.param("pl.col('d') // pl.col('i')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('i') // pl.col('d')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % pl.col('i')", marks=pytest.mark.polars1),
+            pytest.param("pl.col('i') % pl.col('d')", marks=pytest.mark.polars1),
             "pl.col('d') ** pl.col('i')",
             "pl.col('i') ** pl.col('d')",
-            "pl.col('d') // 2",
-            "pl.col('d') % 2",
+            pytest.param("pl.col('d') // 2", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % 2", marks=pytest.mark.polars1),
             "pl.col('d') ** 2",
             # ** is the only float partner cell that errors
             "pl.col('d') ** pl.col('f')",
@@ -7334,8 +7347,8 @@ class TestDecimalArithmetic:
             "pl.col('d') - pl.col('tm')",
             "pl.col('tm') + pl.col('d')",
             # Null literal partner only supports + - * /
-            "pl.col('d') // None",
-            "pl.col('d') % None",
+            pytest.param("pl.col('d') // None", marks=pytest.mark.polars1),
+            pytest.param("pl.col('d') % None", marks=pytest.mark.polars1),
             "pl.col('d') ** None",
         ],
     )
@@ -7371,6 +7384,7 @@ class TestDecimalArithmetic:
         assert len(analyzer.errors) == 1, analyzer.errors
         assert "pple-incompatible-operands" in analyzer.errors[0]
 
+    @pytest.mark.polars1  # Decimal // Decimal is valid on polars 2.x
     def test_error_message_names_dtypes_and_op(self):
         analyzer = _run_body(self._frame(), "out = df.select(r=pl.col('d') // pl.col('d2'))")
         assert "Decimal(10, 2) // Decimal(10, 2)" in analyzer.errors[0]
@@ -8839,8 +8853,10 @@ class TestNamespaceReceiverDtype:
             'pl.col("q").arr.sum()',
             'pl.col("q").arr.len()',
             # Issue #54: `.cat` on Categorical / Enum is valid.
-            'pl.col("cat").cat.get_categories()',
-            'pl.col("en").cat.get_categories()',
+            # (get_categories was removed in polars 2.0.)
+            pytest.param('pl.col("cat").cat.get_categories()', marks=pytest.mark.polars1),
+            pytest.param('pl.col("en").cat.get_categories()', marks=pytest.mark.polars1),
+            'pl.col("cat").cat.len_bytes()',
             # Bare ``pl.Struct`` is an OPEN struct (backlog C-9): the
             # struct-ness is provable, so `.struct` is accepted and field
             # lookups get assumption semantics.
@@ -9368,8 +9384,9 @@ class TestCatNamespaceReturns:
     @pytest.mark.parametrize(
         ("expr", "expected"),
         [
-            ('pl.col("c").cat.get_categories()', Utf8()),
-            ('pl.col("e").cat.get_categories()', Utf8()),
+            # get_categories exists on polars 1.x only (removed in 2.0).
+            pytest.param('pl.col("c").cat.get_categories()', Utf8(), marks=pytest.mark.polars1),
+            pytest.param('pl.col("e").cat.get_categories()', Utf8(), marks=pytest.mark.polars1),
             ('pl.col("c").cat.len_bytes()', UInt32()),
             ('pl.col("c").cat.len_chars()', UInt32()),
             ('pl.col("c").cat.starts_with("a")', Boolean()),
@@ -9379,7 +9396,7 @@ class TestCatNamespaceReturns:
             ('pl.col("c").cat.some_future_method()', Unknown()),
             # get_categories is length-changing and never null — the
             # receiver's nullability is NOT inherited (probed).
-            ('pl.col("n").cat.get_categories()', Utf8()),
+            pytest.param('pl.col("n").cat.get_categories()', Utf8(), marks=pytest.mark.polars1),
             # Per-row methods keep the receiver's nullability.
             ('pl.col("n").cat.len_chars()', Nullable(UInt32())),
         ],
@@ -9891,8 +9908,12 @@ class TestIsInIncompatibleDtypes:
             # literal lists / tuples
             "pl.col('i').is_in([1, 2, 3])",
             "pl.col('i').is_in((1, 2))",
-            "pl.col('i').is_in([1.5, 2.5])",  # int/float interchangeable
-            "pl.col('f').is_in([1, 2])",
+            pytest.param(
+                "pl.col('i').is_in([1.5, 2.5])", marks=pytest.mark.polars1
+            ),  # int/float interchangeable on 1.x only
+            pytest.param(
+                "pl.col('f').is_in([1, 2])", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             "pl.col('s').is_in(['x', 'y'])",
             "pl.col('b').is_in([True])",
             "pl.col('cat').is_in(['x', 'y'])",
@@ -9903,11 +9924,15 @@ class TestIsInIncompatibleDtypes:
             "pl.col('ni').is_in([1, 2])",
             # expression args: List(T) contributes T
             "pl.col('i').is_in(pl.col('li'))",
-            "pl.col('i').is_in(pl.col('lf'))",
+            pytest.param(
+                "pl.col('i').is_in(pl.col('lf'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             "pl.col('s').is_in(pl.col('ls'))",
             "pl.col('cat').is_in(pl.col('ls'))",
             # non-List expr arg of dtype T acts as element dtype T
-            "pl.col('i').is_in(pl.col('f'))",
+            pytest.param(
+                "pl.col('i').is_in(pl.col('f'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             # Nullable List expr arg unwraps at both levels
             "pl.col('s').is_in(pl.col('nls'))",
         ],
@@ -10088,10 +10113,14 @@ class TestCastImpossibleDtypes:
             ("pl.col('s').cast(pl.Int64)", Int64()),
             ("pl.col('i').cast(pl.Date)", Date()),
             ("pl.col('b').cast(pl.Int64)", Int64()),
-            ("pl.col('cat').cast(pl.Int64)", Int64()),  # physical repr
+            pytest.param(
+                "pl.col('cat').cast(pl.Int64)", Int64(), marks=pytest.mark.polars1
+            ),  # physical repr  # 2.x: test_polars_profiles
             ("pl.col('cat').cast(pl.Utf8)", Utf8()),
             ("pl.col('en').cast(pl.Categorical)", Categorical()),
-            ("pl.col('i').cast(pl.Categorical)", Categorical()),  # strict=False ok
+            pytest.param(
+                "pl.col('i').cast(pl.Categorical)", Categorical(), marks=pytest.mark.polars1
+            ),  # strict=False ok  # 2.x: test_polars_profiles
             ("pl.col('s').cast(pl.Enum)", Enum()),  # value-dependent
             ("pl.col('dt').cast(pl.Time)", Time()),  # probed ok
             ("pl.col('d').cast(pl.Datetime)", Datetime()),
@@ -10099,7 +10128,9 @@ class TestCastImpossibleDtypes:
             ("pl.col('li').cast(pl.List(pl.Float64))", ListT(Float64())),
             ("pl.col('li').cast(pl.List(pl.Utf8))", ListT(Utf8())),
             # num -> List wraps each value (probed ok)
-            ("pl.col('i').cast(pl.List(pl.Int64))", ListT(Int64())),
+            pytest.param(
+                "pl.col('i').cast(pl.List(pl.Int64))", ListT(Int64()), marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
         ],
     )
     def test_allowed_cast_infers_target_dtype(self, expr: str, expected) -> None:
@@ -11473,9 +11504,13 @@ class TestTzMismatchedDatetimeOps:
     @pytest.mark.parametrize(
         "expr",
         [
-            "pl.col('utc').is_in(pl.col('n'))",
+            pytest.param(
+                "pl.col('utc').is_in(pl.col('n'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
             "pl.col('utc').is_in(pl.col('tokyo'))",
-            "pl.col('n').is_in(pl.col('utc'))",
+            pytest.param(
+                "pl.col('n').is_in(pl.col('utc'))", marks=pytest.mark.polars1
+            ),  # 2.x: test_polars_profiles
         ],
     )
     def test_is_in_across_tz_stays_silent(self, expr: str) -> None:
@@ -13381,6 +13416,8 @@ class TestDtEpochTimeUnit:
         assert analyzer.var_types["out"].columns["e"].dtype == Int64()
 
 
+@pytest.mark.polars1
+@pytest.mark.pandera_pre036  # arity rules probed on pandera 0.31 / polars 1.41 (ADR-0011)
 class TestSchemaDefinitionErrors:
     """Issue #69 (pple-broken-schema-annotation): a function referencing a schema whose ``Annotated``
     field arity provably crashes pandera is dead on arrival — the deferred

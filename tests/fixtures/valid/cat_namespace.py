@@ -1,9 +1,9 @@
 """Valid contrast for issue #54: ``.cat`` methods on Categorical / Enum columns.
 
 Probed return dtypes on polars 1.41.2 (identical for Categorical and
-Enum receivers): ``cat.get_categories()`` -> String (length-changing, no
-nulls even for a nullable receiver), ``cat.len_chars()`` -> UInt32,
-``cat.starts_with(...)`` -> Boolean.
+Enum receivers): ``cat.len_chars()`` -> UInt32, ``cat.starts_with(...)`` ->
+Boolean. ``cat.get_categories()`` (polars 1.x only) lives in
+``tests/fixtures/polars1/valid/cat_get_categories.py``.
 """
 
 import pandera.polars as pa
@@ -14,14 +14,6 @@ from pandera.typing.polars import DataFrame
 class In(pa.DataFrameModel):
     color: pl.Categorical
     size: pl.Enum
-
-
-class Cats(pa.DataFrameModel):
-    color: str
-
-
-def color_categories(df: DataFrame[In]) -> DataFrame[Cats]:
-    return df.select(pl.col("color").cat.get_categories())
 
 
 class Derived(pa.DataFrameModel):

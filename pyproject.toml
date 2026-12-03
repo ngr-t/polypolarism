@@ -58,6 +58,8 @@ build-backend = "uv_build"
 markers = [
     "imprecision: test pins current inference imprecision (Unknown fallback / leniency); when the construct gains precise inference, UPGRADE the assertion instead of weakening the feature",
     "runtime: runtime differential tests that execute fixtures against real polars/pandera (requires the 'runtime' dependency group)",
+    "polars1: run the test under the polars 1.x profile (pins 1.x-only behavior; ADR-0011)",
+    "pandera_pre036: run the test under the pandera < 0.36 profile (ADR-0011)",
 ]
 
 [tool.ruff]

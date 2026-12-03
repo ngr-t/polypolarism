@@ -1,0 +1,2 @@
+bump: FAIL
+  error: [pple-incompatible-operands] cannot + a struct with non-numeric field 's' (Utf8) on polars 2.x — polars raises InvalidOperationError at runtime; apply the arithmetic to the numeric fields with `struct.with_fields(...)`

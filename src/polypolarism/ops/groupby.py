@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Literal, NoReturn
 
+from polypolarism.compat.profile import polars_profile
 from polypolarism.types import (
     Boolean,
     DataType,
@@ -243,7 +244,7 @@ def _reject_temporal(name: str, dtype: DataType) -> NoReturn:
     """
     raise GroupByTypeError(
         f"Cannot apply {name} to type {dtype}: {name} is not supported for "
-        f"this temporal type at runtime (probed polars 1.41.2)"
+        f"this temporal type at runtime (polars {polars_profile().name})"
     )
 
 
@@ -380,7 +381,11 @@ def _infer_float_reduction(
 
     def _infer(dtype: DataType) -> DataType:
         inner, is_nullable = _unwrap_nullable(dtype)
-        if isinstance(inner, temporal_ok):
+        accepted = temporal_ok
+        if name == "std" and not polars_profile().duration_std:
+            # Probed 2.1.0: std on Duration was removed in polars 2.0.
+            accepted = tuple(t for t in temporal_ok if t is not Duration)
+        if isinstance(inner, accepted):
             return _wrap_nullable(_temporal_mean_like(inner), is_nullable or always_nullable)
         if isinstance(inner, TEMPORAL_TYPES):
             _reject_temporal(name, dtype)

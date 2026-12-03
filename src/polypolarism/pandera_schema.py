@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -903,6 +904,10 @@ def _parse_schema(
             else:
                 schema.definition_errors[field_name] = arity_error
             spec = parse_field_annotation(stmt.annotation, stmt.value)
+            if spec is not None and arity_error is not None:
+                # The field can never be built: its parsed dtype must not
+                # spawn follow-on diagnostics beside pple-broken-schema-annotation.
+                spec = dataclasses.replace(spec, dtype=Unknown())
             if spec is not None:
                 schema.columns[field_name] = spec
                 schema.definition_warnings.pop(field_name, None)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 
+import pytest
+
 from polypolarism.pandera_dtype import parse_field_annotation
 from polypolarism.types import (
     Array,
@@ -283,11 +285,13 @@ class TestPolarsDatetimeTimezone:
             Datetime(tz="UTC"), required=True
         )
 
-    def test_annotated_form_single_arg_degrades_to_unknown(self):
-        # Probed: pandera raises TypeError for the 1-arg form (it requires
-        # all positional dtype arguments) — the schema is broken at runtime,
-        # so polypolarism stays silent rather than guessing a dtype.
-        assert _parse('Annotated[pl.Datetime, "us"]') == ColumnSpec(Unknown(), required=True)
+    def test_annotated_form_single_arg_is_unit_only(self):
+        # pandera >= 0.36 builds Datetime[us] (tz None) from the 1-arg form
+        # (probed); older pandera rejects it, which annotated_arity_error
+        # reports — the schema registry then degrades the field to Unknown.
+        assert _parse('Annotated[pl.Datetime, "us"]') == ColumnSpec(
+            Datetime(unit="us"), required=True
+        )
 
     def test_distinct_time_zones_are_distinct_dtypes(self):
         assert _parse('pl.Datetime(time_zone="UTC")') != _parse(
@@ -348,10 +352,13 @@ class TestAnnotatedDecimal:
         # Probed: ``Annotated[pl.Decimal, None, 4]`` -> Decimal(38, 4).
         assert _parse("Annotated[pl.Decimal, None, 4]") == ColumnSpec(Decimal(38, 4), required=True)
 
+    def test_precision_only_form(self):
+        # pandera >= 0.36 builds Decimal(12, 0) from the 1-arg form (probed);
+        # older pandera rejects it (annotated_arity_error's call).
+        assert _parse("Annotated[pl.Decimal, 12]") == ColumnSpec(Decimal(12, 0), required=True)
+
     def test_wrong_arity_degrades_to_unknown(self):
-        # Probed: pandera raises TypeError for the 1-arg form (requires
-        # all positional dtype arguments).
-        assert _parse("Annotated[pl.Decimal, 12]") == ColumnSpec(Unknown(), required=True)
+        assert _parse("Annotated[pl.Decimal, 12, 4, 1]") == ColumnSpec(Unknown(), required=True)
 
     def test_non_literal_args_degrade_to_unknown(self):
         assert _parse("Annotated[pl.Decimal, P, S]") == ColumnSpec(Unknown(), required=True)
@@ -767,6 +774,8 @@ def _arity_error(annotation_src: str) -> str | None:
     return annotated_arity_error(stmt.annotation)
 
 
+@pytest.mark.polars1
+@pytest.mark.pandera_pre036  # arity rules probed on pandera 0.31 / polars 1.41 (ADR-0011)
 class TestAnnotatedArityError:
     """Issue #69: pandera maps ``Annotated[pl.<Dtype>, ...]`` metadata 1:1
     onto the dtype class's ``__init__`` parameters and requires EXACTLY all

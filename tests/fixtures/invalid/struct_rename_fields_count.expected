@@ -1,0 +1,3 @@
+fewer_names: FAIL
+  error: [pple-wrong-namespace-dtype] struct.rename_fields: 1 name(s) for a struct with 2 field(s) (Struct{x: Int64, y: Int64}) — polars 2.x raises SchemaError at runtime; pass exactly one name per field (drop fields first with `struct.field(...)` / `pl.struct(...)`)
+  via: column 'p': not provably absent (open frame)

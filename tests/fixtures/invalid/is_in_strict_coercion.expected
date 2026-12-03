@@ -1,0 +1,6 @@
+int_in_floats: FAIL
+  error: [pple-incompatible-operands] is_in: cannot check for List(Float64) values in Int64 data — polars raises InvalidOperationError at runtime; cast an operand first
+float_in_ints: FAIL
+  error: [pple-incompatible-operands] is_in: cannot check for List(Int64) values in Float64 data — polars raises InvalidOperationError at runtime; cast an operand first
+naive_in_aware: FAIL
+  error: [pple-incompatible-operands] is_in: cannot check for List(Datetime[us, UTC]) values in Datetime[us] data — polars raises InvalidOperationError at runtime; cast an operand first

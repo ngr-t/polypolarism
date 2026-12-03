@@ -80,8 +80,11 @@ def _leading_digits(s: str) -> int | None:
 # Bool/String schema differences) that no analyzer guard can paper over.
 # When polars ships a new minor, bump ``POLARS_LATEST_KNOWN``; only move
 # ``POLARS_FLOOR`` deliberately, with corpus evidence. Anything below the
-# floor triggers a pplw-unsupported-version warning.
-POLARS_LATEST_KNOWN = Version(1, 44, 0)
+# floor triggers a pplw-unsupported-version warning. Both 1.x (>= floor) and
+# 2.x are supported; the detected major selects the analyzer's behavior
+# profile (``compat.profile``, ADR-0011). A new MAJOR release needs a
+# profile review before this constant crosses it.
+POLARS_LATEST_KNOWN = Version(2, 1, 0)
 POLARS_FLOOR = Version(1, 37, 0)
 POLARS_SUPPORT_NOTE = (
     f"polypolarism supports polars >= {POLARS_FLOOR} "

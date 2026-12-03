@@ -1,0 +1,6 @@
+log_string: FAIL
+  error: [pple-non-numeric-operand] log: operation not supported for dtype Utf8 — polars raises an error at runtime
+exp_date: FAIL
+  error: [pple-non-numeric-operand] exp: operation not supported for dtype Date — polars raises an error at runtime
+log1p_categorical: FAIL
+  error: [pple-non-numeric-operand] log1p: operation not supported for dtype Categorical — polars raises an error at runtime

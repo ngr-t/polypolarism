@@ -2,12 +2,12 @@ Run polypolarism type checker on test fixtures.
 
 First, check valid fixtures (should all pass):
 ```bash
-uv run polypolarism tests/fixtures/valid/
+uv run polypolarism --no-version-check tests/fixtures/valid/
 ```
 
 Then, check invalid fixtures (should all fail with appropriate errors):
 ```bash
-uv run polypolarism tests/fixtures/invalid/
+uv run polypolarism --no-version-check tests/fixtures/invalid/
 ```
 
 Report the results and verify that:

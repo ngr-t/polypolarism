@@ -2,7 +2,9 @@
 
 - **Status**: Accepted; the "latest two minors" window (Decision 1 and
   the polars floor rule in Decision 3) is superseded by ADR-0004, which
-  fixes the polars floor at 1.37 on corpus evidence.
+  fixes the polars floor at 1.37 on corpus evidence. "Support Polars 1.x
+  only" and "the detected version does not feed analyzer dispatch" are
+  amended by ADR-0011 (polars 1.x and 2.x via version profiles).
 - **Date**: 2026-05-01
 - **Deciders**: @negotetsu
 

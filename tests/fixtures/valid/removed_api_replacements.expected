@@ -1,0 +1,8 @@
+row_index: OK
+group_len: OK
+unique_categories: WARN
+  warning: [pplw-unmodeled-method] `.unique()` is not modeled by polypolarism — the result dtype degrades to Unknown and downstream dtype checks weaken. Pin the dtype with `.cast(...)` after the call, or validate the frame against a schema, to keep checking precise.
+filter_expr: OK
+nulls_equal: OK
+full_join: OK
+rolling_min_samples: OK

@@ -1,2 +1,3 @@
 uses_no_metadata_schema: FAIL
   error: [pple-broken-schema-annotation] schema 'NoMetadata' cannot be used at runtime: field 't': single-argument `Annotated[...]` is rejected by Python's typing module — TypeError when the module is imported
+  via: column 't': passed via Unknown

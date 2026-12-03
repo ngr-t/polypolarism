@@ -13,6 +13,11 @@ stale golden can never bless a category violation:
 * ``invalid/`` — at least one function fails
 * ``warning/`` — every function passes and at least one emits a warning
 
+Fixtures directly under ``tests/fixtures/`` are checked under the default
+(newest) polars / pandera profiles. Version-specific fixtures live in a
+profile directory — ``tests/fixtures/<profile>/{valid,invalid,warning}/`` —
+and are checked under that profile (ADR-0011); see ``PROFILE_DIRS``.
+
 When diagnostics change intentionally, regenerate the goldens and review the
 diff in git like any other code change:
 
@@ -30,9 +35,36 @@ import pytest
 import polypolarism.diagnostics as diagnostics
 from polypolarism.checker import CheckResult
 from polypolarism.cli import check_file
+from polypolarism.compat.profile import (
+    PANDERA_PRE_0_36,
+    POLARS_1_X,
+    PanderaProfile,
+    PolarsProfile,
+    use_profiles,
+)
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 CATEGORIES = ("valid", "invalid", "warning")
+
+# Profile directory (relative to FIXTURES_DIR; "" = the default profiles)
+# -> the (polars, pandera) profiles its fixtures are checked under. ``None``
+# keeps the default for that library.
+PROFILE_DIRS: dict[str, tuple[PolarsProfile | None, PanderaProfile | None]] = {
+    "": (None, None),
+    "polars1": (POLARS_1_X, None),
+    "polars1_pandera_pre036": (POLARS_1_X, PANDERA_PRE_0_36),
+}
+
+
+def category_dirs() -> list[tuple[str, str, Path]]:
+    """Every ``(profile_dir, category, directory)`` holding fixtures."""
+    return [
+        (profile_dir, category, FIXTURES_DIR / profile_dir / category)
+        for profile_dir in PROFILE_DIRS
+        for category in CATEGORIES
+    ]
+
+
 UPDATE = os.environ.get("POLYPOLARISM_UPDATE_EXPECTED") == "1"
 
 DIAGNOSTIC_CODE = re.compile(r"ppl[ew]-[a-z-]+")
@@ -86,10 +118,22 @@ def test_render_report_includes_leniency_notes() -> None:
 
 def _discover() -> list:
     params = []
-    for category in CATEGORIES:
-        for path in sorted((FIXTURES_DIR / category).glob("*.py")):
-            params.append(pytest.param(category, path, id=f"{category}/{path.name}"))
+    for profile_dir, category, directory in category_dirs():
+        for path in sorted(directory.glob("*.py")):
+            fixture_id = str(path.relative_to(FIXTURES_DIR))
+            params.append(pytest.param(profile_dir, category, path, id=fixture_id))
     return params
+
+
+def test_profile_dirs_are_known() -> None:
+    """A stray directory under fixtures/ would silently go unchecked."""
+    known = set(PROFILE_DIRS) | set(CATEGORIES)
+    stray = [
+        p.name
+        for p in FIXTURES_DIR.iterdir()
+        if p.is_dir() and p.name not in known and not p.name.startswith((".", "_"))
+    ]
+    assert not stray, f"unknown fixture directories (add to PROFILE_DIRS?): {stray}"
 
 
 def _assert_category_invariant(category: str, results: list[CheckResult], fixture: Path) -> None:
@@ -110,9 +154,11 @@ def _assert_category_invariant(category: str, results: list[CheckResult], fixtur
         )
 
 
-@pytest.mark.parametrize(("category", "fixture"), _discover())
-def test_fixture_against_golden(category: str, fixture: Path) -> None:
-    results = check_file(fixture)
+@pytest.mark.parametrize(("profile_dir", "category", "fixture"), _discover())
+def test_fixture_against_golden(profile_dir: str, category: str, fixture: Path) -> None:
+    polars, pandera = PROFILE_DIRS[profile_dir]
+    with use_profiles(polars=polars, pandera=pandera):
+        results = check_file(fixture)
     assert results, f"fixture {fixture.name} contains no checkable functions"
     _assert_category_invariant(category, results, fixture)
 
@@ -138,8 +184,8 @@ def test_no_orphaned_golden_files() -> None:
     """Every .expected file must belong to a still-existing fixture."""
     orphans = [
         expected
-        for category in CATEGORIES
-        for expected in (FIXTURES_DIR / category).glob("*.expected")
+        for _, _, directory in category_dirs()
+        for expected in directory.glob("*.expected")
         if not expected.with_suffix(".py").exists()
     ]
     assert not orphans, f"golden files without fixtures: {[o.name for o in orphans]}"
@@ -152,8 +198,8 @@ def test_every_diagnostic_code_is_exercised_by_a_fixture() -> None:
     """
     defined = set(diagnostics.ALL_CODES)
     covered: set[str] = set()
-    for category in CATEGORIES:
-        for expected in (FIXTURES_DIR / category).glob("*.expected"):
+    for _, _, directory in category_dirs():
+        for expected in directory.glob("*.expected"):
             covered.update(DIAGNOSTIC_CODE.findall(expected.read_text()))
 
     missing = defined - covered - FIXTURE_EXEMPT_CODES

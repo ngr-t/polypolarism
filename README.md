@@ -188,8 +188,8 @@ polypolarism --format json path/to/file.py
 # Other flags
 polypolarism --version
 polypolarism --no-color path/to/file.py
-polypolarism --polars-version 1.40 path/to/file.py   # suppresses pplw-unsupported-version
-polypolarism --no-version-check path/to/file.py
+polypolarism --polars-version 1.44 path/to/file.py   # analyze with polars 1.x semantics
+polypolarism --no-version-check path/to/file.py      # skip detection; assume the newest polars/pandera
 ```
 
 ## Documentation
