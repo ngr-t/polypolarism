@@ -4,7 +4,8 @@ polars promotes ``+`` / ``-`` / ``*`` / ``//`` / ``%`` operands to their
 common supertype across the entire integer/float width matrix — not just the
 four widths ``promote_types`` historically modelled. Same-sign pairs take the
 wider width; mixed-sign pairs take the signed type one width above the
-unsigned operand, and ``UInt64`` + any signed widens to ``Float64``. Declaring
+unsigned operand, and ``UInt64`` + any signed widens to ``Int128`` (polars
+2.x; 1.x gave ``Float64`` — see ``tests/fixtures/polars1/valid/``). Declaring
 the true polars result dtype must type-check (previously the checker kept the
 left operand's dtype and rejected these).
 """
@@ -31,7 +32,7 @@ class Out(pa.DataFrameModel):
     c: pl.Int16  # UInt8 + Int8 -> Int16 (mixed: signed one width above unsigned)
     d: pl.Int32  # UInt16 + Int16 -> Int32
     e: pl.Int64  # UInt32 + Int64 -> Int64
-    f: pl.Float64  # UInt64 + Int64 -> Float64
+    f: pl.Int128  # UInt64 + Int64 -> Int128 (Float64 on polars 1.x)
     g: pl.Int64  # UInt8 * Int64 -> Int64
     h: pl.Int32  # Int8 // UInt16 -> Int32
 

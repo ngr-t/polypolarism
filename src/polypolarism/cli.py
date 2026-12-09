@@ -17,6 +17,7 @@ from polypolarism.checker import (
     check_function,
     check_source,
 )
+from polypolarism.compat.profile import profiles_for, use_profiles
 from polypolarism.output import (
     FileResults,
     format_json,
@@ -24,6 +25,9 @@ from polypolarism.output import (
     function_summaries,
 )
 from polypolarism.version_check import (
+    DetectedVersion,
+    Version,
+    VersionInfo,
     check_versions,
     detect_versions,
     find_project_root,
@@ -274,18 +278,25 @@ def create_parser() -> argparse.ArgumentParser:
         "--polars-version",
         metavar="VERSION",
         default=None,
-        help=("Override the detected polars version assumed by the analyzer (e.g. 1.0, 1.32.1)"),
+        help=(
+            "Override the detected polars version assumed by the analyzer "
+            "(e.g. 1.44, 2.1); selects the 1.x or 2.x behavior profile"
+        ),
     )
     parser.add_argument(
         "--pandera-version",
         metavar="VERSION",
         default=None,
-        help="Override the detected pandera version (e.g. 0.20)",
+        help="Override the detected pandera version assumed by the analyzer (e.g. 0.36)",
     )
     parser.add_argument(
         "--no-version-check",
         action="store_true",
-        help="Skip the polars / pandera version detection and warning",
+        help=(
+            "Skip the polars / pandera version detection and warning; the "
+            "analyzer then assumes the newest supported polars / pandera "
+            "unless --polars-version / --pandera-version is given"
+        ),
     )
     parser.add_argument(
         "--rename-targets",
@@ -348,14 +359,13 @@ def _expand_directory_groups(dir_path: Path, collect_trace: bool = False) -> lis
     return groups
 
 
-def _emit_version_warnings(
+def _detect_target_versions(
     paths: list[Path],
     polars_override: str | None,
     pandera_override: str | None,
-    no_color: bool,
-) -> None:
-    """Detect polars/pandera versions from the target project and warn on
-    out-of-range versions. Stderr-only — never affects the exit code."""
+) -> VersionInfo:
+    """Detect the polars/pandera versions of the target project (the first
+    path whose ancestry holds a ``pyproject.toml``)."""
     project_root = None
     for p in paths:
         if not p.exists():
@@ -363,11 +373,15 @@ def _emit_version_warnings(
         project_root = find_project_root(p)
         if project_root is not None:
             break
-    info = detect_versions(
+    return detect_versions(
         project_root,
         polars_override=polars_override,
         pandera_override=pandera_override,
     )
+
+
+def _emit_version_warnings(info: VersionInfo, no_color: bool) -> None:
+    """Warn on out-of-range versions. Stderr-only — never affects the exit code."""
     for w in check_versions(info):
         if no_color:
             print(f"! {w.message}", file=sys.stderr)
@@ -432,14 +446,34 @@ def main(args: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
-    if not parsed.no_version_check:
-        _emit_version_warnings(
-            paths=parsed.paths,
+    # The analyzer assumes the behavior of the detected polars / pandera
+    # versions (ADR-0011). ``--no-version-check`` skips detection: only the
+    # explicit overrides apply, anything else gets the newest profile.
+    if parsed.no_version_check:
+        info = VersionInfo(
+            polars=_override_version("polars", parsed.polars_version),
+            pandera=_override_version("pandera", parsed.pandera_version),
+        )
+    else:
+        info = _detect_target_versions(
+            parsed.paths,
             polars_override=parsed.polars_version,
             pandera_override=parsed.pandera_version,
-            no_color=parsed.no_color,
         )
+        _emit_version_warnings(info, no_color=parsed.no_color)
+    polars_profile, pandera_profile = profiles_for(info)
+    with use_profiles(polars=polars_profile, pandera=pandera_profile):
+        return _run_checks(parsed)
 
+
+def _override_version(package: str, override: str | None) -> DetectedVersion | None:
+    version = Version.parse(override) if override is not None else None
+    if version is None:
+        return None
+    return DetectedVersion(package, version, "cli", exact=True)
+
+
+def _run_checks(parsed: argparse.Namespace) -> int:
     file_groups: list[FileResults] = []
 
     for path in parsed.paths:

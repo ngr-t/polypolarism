@@ -1,0 +1,4 @@
+int_to_categorical: OK
+categorical_to_int: OK
+scalar_to_list: OK
+string_to_date: OK

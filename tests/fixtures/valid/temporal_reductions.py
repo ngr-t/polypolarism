@@ -5,8 +5,9 @@ Probed (polars 1.41.2), identical in select and group_by().agg() contexts:
 - ``mean``/``median``/``quantile`` preserve the receiver dtype EXACTLY —
   Datetime keeps its time unit AND tz, Duration its unit, Time stays Time —
   and return a naive ``Datetime[us]`` for a Date receiver.
-- ``sum``/``std`` on Duration preserve the unit; std is null on singleton
-  groups (ddof=1, issue #60), so it must be declared nullable.
+- ``sum`` on Duration preserves the unit. ``std`` on Duration did too on
+  polars 1.x (``tests/fixtures/polars1/valid/temporal_duration_std.py``);
+  polars 2.x removed it (``tests/fixtures/invalid/duration_std.py``).
 
 The false-negative twin is ``invalid/temporal_reductions_wrong`` (which also
 pins the genuinely-invalid temporal cells: var on Duration, sum/std on
@@ -65,20 +66,15 @@ def select_temporal_means(df: DataFrame[Sessions]) -> DataFrame[Midpoints]:
     )
 
 
-class DurationStats(pa.DataFrameModel):
+class DurationTotals(pa.DataFrameModel):
     device: str
     total: pl.Duration("ns")
-    spread: pl.Duration("ns") = pa.Field(nullable=True)
 
     class Config:
         strict = True
 
 
-def agg_duration_sum_std(df: DataFrame[Sessions]) -> DataFrame[DurationStats]:
-    # Duration is the only temporal accepted by sum/std (probed 1.41.2);
-    # both preserve the unit. std keeps the ddof=1 singleton-group null
-    # (issue #60), hence the nullable declaration.
-    return df.group_by("device").agg(
-        pl.col("duration").sum().alias("total"),
-        pl.col("duration").std().alias("spread"),
-    )
+def agg_duration_sum(df: DataFrame[Sessions]) -> DataFrame[DurationTotals]:
+    # Duration is the only temporal accepted by sum (probed 1.41.2); it
+    # preserves the unit.
+    return df.group_by("device").agg(pl.col("duration").sum().alias("total"))

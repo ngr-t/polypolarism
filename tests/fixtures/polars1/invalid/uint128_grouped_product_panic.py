@@ -1,6 +1,6 @@
 """Grouped evaluation PANICS on the UInt128 product cell (backlog N-5).
 
-Probed (polars 1.41.2 and 1.44.2): ``product`` on UInt128 panics in rust
+Probed (polars 1.41.2, 1.44.2 and 2.1.0): ``product`` on UInt128 panics in rust
 (pyo3 ``PanicException`` — a BaseException, not a catchable polars error
 class) under grouped evaluation: ``group_by().agg()`` and ``Expr.over``
 windows alike. The SAME reduction is valid as a whole-frame ``select``

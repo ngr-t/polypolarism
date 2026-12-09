@@ -1,0 +1,3 @@
+int_in_floats: OK
+float_in_ints: OK
+naive_in_aware: OK

@@ -18,9 +18,10 @@ uv run pytest --cov=polypolarism
 # Run specific test file
 uv run pytest tests/test_analyzer.py -v
 
-# Run type checker on fixtures
-uv run polypolarism tests/fixtures/valid/
-uv run polypolarism tests/fixtures/invalid/
+# Run type checker on fixtures (--no-version-check: root fixtures target the
+# newest profile, not the polars pinned in this repo's uv.lock — ADR-0011)
+uv run polypolarism --no-version-check tests/fixtures/valid/
+uv run polypolarism --no-version-check tests/fixtures/invalid/
 
 # Build package
 uv build
@@ -34,6 +35,7 @@ src/polypolarism/
 ├── pandera_dtype.py       # AST type expression -> ColumnSpec translator
 ├── pandera_schema.py      # Pandera DataFrameModel class registry
 ├── pandera_annotation.py  # DataFrame[Schema] annotation detection
+├── compat/                # polars/pandera surface tables + version profiles (ADR-0011)
 ├── patito_dtype.py        # Patito field -> ColumnSpec translator (ADR-0010)
 ├── patito_schema.py       # Patito Model class registry (import-anchored)
 ├── expr_infer.py          # Expression type inference
@@ -64,6 +66,7 @@ This project follows TDD (t-wada style):
 - **Strict schemas**: `class Config: strict = True` rejects extra columns at every position the schema is the "expected" side. Default (non-strict) allows structural subtyping.
 - **Validation as narrowing**: `Schema.validate(df)`, `df.pipe(Schema.validate)`, `Schema.validate(lf).collect()` all retype the downstream variable. Bare-statement narrowing only fires at the function body's top level.
 - **Join nullability**: left join makes right columns nullable, right join makes left columns nullable, full join makes both sides nullable.
+- **Version profiles** (ADR-0011): polars 1.x and 2.x (and pandera < / >= 0.36) differ semantically on probed cells. Each divergence is a named field on `compat/profile.py`'s `PolarsProfile` / `PanderaProfile`; analysis code reads `polars_profile()` / `pandera_profile()` (a `ContextVar` set by the CLI from the detected versions via `use_profiles`). Undetected = newest profile (polars 2.x, pandera >= 0.36). APIs removed in 2.0 are `pple-removed-api` under the 2.x profile only (`compat/polars_api.REMOVED_2_0_*`). New divergence = probe both versions, add a field, pin the cell under both profiles in `tests/test_polars_profiles.py`, add a fixture twin.
 - **AST analysis**: Method chains are analyzed by recursively inferring receiver types.
 
 ### Gotchas / Lessons Learned
@@ -121,6 +124,18 @@ The suite combines unit tests with two compiler-style layers
 - `Unknown` is excluded from the order laws by design (gradual-typing
   consistency is not transitive). When extending the type system, add the
   new dtype to the strategies here and check which laws it must satisfy.
+
+**Version profiles in tests** (ADR-0011):
+
+- Root fixtures run under the newest profiles; version-specific twins go in
+  `tests/fixtures/{polars1,polars1_pandera_pre036}/{valid,invalid,warning}/`
+  (`PROFILE_DIRS` in `test_fixtures.py`).
+- Unit tests of 1.x-only behavior: `@pytest.mark.polars1` (or
+  `pytest.param(..., marks=pytest.mark.polars1)`), pandera < 0.36:
+  `@pytest.mark.pandera_pre036` — applied by `tests/conftest.py`.
+- The runtime differential harness computes static verdicts under the
+  installed versions' profiles; CI runs it on locked polars 1.x and on
+  polars 2.x + pandera >= 0.36.
 
 Hand-written fixture assertions in `test_cli.py` encode *intent* (e.g.
 "covers issue #28"); goldens pin *behavior*. New fixtures normally don't

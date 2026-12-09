@@ -1,0 +1,6 @@
+agg_std: FAIL
+  error: [pple-groupby] Cannot apply std to type Duration[ns]: std is not supported for this temporal type at runtime (polars 2.x)
+select_std: FAIL
+  error: [pple-groupby] Cannot apply std to type Duration[ns]: std is not supported for this temporal type at runtime (polars 2.x)
+rolling_std: FAIL
+  error: [pple-non-numeric-operand] rolling_std: operation not supported for dtype Duration[ns] on polars 2.x — polars raises InvalidOperationError at runtime

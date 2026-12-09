@@ -32,6 +32,9 @@ from polypolarism.compat.polars_api import (
     LAZY_SCAN_FUNCTIONS,
     LIST_NAMESPACE_ELEMENT_RETURN,
     LIST_NAMESPACE_PRESERVING,
+    REMOVED_2_0_JOIN_HOW,
+    REMOVED_2_0_KWARGS,
+    REMOVED_2_0_METHODS,
     STR_NAMESPACE_RETURN,
     TIME_UNITS,
     ContainerAggInvalid,
@@ -46,6 +49,7 @@ from polypolarism.compat.polars_api import (
     parse_enum_call,
     time_unit_refines,
 )
+from polypolarism.compat.profile import polars_profile
 from polypolarism.diagnostics import (
     ALL_NULL_AGGREGATION,
     ANNOTATION_CONFLICT,
@@ -68,6 +72,7 @@ from polypolarism.diagnostics import (
     MISSING_RETURN_DTYPE,
     NON_BOOLEAN_PREDICATE,
     NON_NUMERIC_OPERAND,
+    REMOVED_API,
     ROWPOLY_NOT_PRESERVED,
     ROWPOLY_NOT_THREADED,
     UNBACKED_NARROWING,
@@ -687,6 +692,8 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
             # scale is max(ls, rs). Probed: ``*`` does NOT add scales and
             # ``/`` stays Decimal (polars rescales: 1.00 / 3.00 -> 0.33).
             return Decimal(38, max(left.scale, right.scale))
+        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_arith_2x:
+            return Decimal(38, max(left.scale, right.scale))  # probed 2.1.0
         return _ARITH_INVALID  # // % ** raise InvalidOperationError
     if isinstance(left, Decimal):
         dec, other, dec_is_left = left, right, True
@@ -706,6 +713,8 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
         # caller wrap the result in Nullable.
         if isinstance(op, _DECIMAL_KEEPING_OPS):
             return Decimal(38, dec.scale)
+        if isinstance(op, (ast.FloorDiv, ast.Mod)) and polars_profile().decimal_arith_2x:
+            return Decimal(38, dec.scale)  # probed 2.1.0, both orders
         return _ARITH_INVALID
     if isinstance(other, Boolean):
         # Asymmetric (probed): ``Boolean / Decimal`` -> Float64; every
@@ -715,8 +724,11 @@ def _decimal_arith(op: ast.operator, left: DataType, right: DataType) -> DataTyp
             return Float64()
         return _ARITH_INVALID
     if isinstance(other, Utf8):
-        # ``+`` stringifies the Decimal and concatenates; all else errors.
-        return Utf8() if isinstance(op, ast.Add) else _ARITH_INVALID
+        # ``+`` stringifies the Decimal and concatenates on polars 1.x; all
+        # else errors (polars 2.x rejects ``+`` too — probed 2.1.0).
+        if isinstance(op, ast.Add) and not polars_profile().decimal_arith_2x:
+            return Utf8()
+        return _ARITH_INVALID
     if isinstance(other, (Date, Datetime, Time, Duration, Categorical, Enum, ListT)):
         return _ARITH_INVALID  # probed: all seven operators, both orders
     # Unknown, Struct, Binary, ... — unprobed: silent legacy fallback.
@@ -864,12 +876,38 @@ _IS_IN_VALID_PAIRS: frozenset[frozenset[str]] = frozenset(
 )
 
 
+def _is_in_numeric_kind(dtype: DataType) -> str | None:
+    """int / float / decimal split of the numeric dtypes for 2.x ``is_in``."""
+    if isinstance(dtype, (Float16, Float32, Float64)):
+        return "float"
+    if type(dtype) in NUMERIC_DTYPES:
+        return "int"
+    if isinstance(dtype, Decimal):
+        return "decimal"
+    return None
+
+
 def _is_in_invalid(receiver_inner: DataType, element_inner: DataType) -> bool:
     """True when polars provably rejects ``receiver.is_in([element, ...])``.
 
     Both dtypes must be inside the fully-understood set; the full category
     product was probed, so any non-valid pair within the set is an error.
+
+    polars 2.x made the coercion strict (probed 2.1.0): integers and floats no
+    longer mix, Decimal pairs with integers (which 1.x rejected) but not with
+    floats, and a naive Datetime never matches a tz-aware one.
     """
+    if polars_profile().strict_is_in:
+        rkind = _is_in_numeric_kind(receiver_inner)
+        ekind = _is_in_numeric_kind(element_inner)
+        if rkind is not None and ekind is not None:
+            return rkind != ekind and {rkind, ekind} != {"int", "decimal"}
+        if (
+            isinstance(receiver_inner, Datetime)
+            and isinstance(element_inner, Datetime)
+            and (receiver_inner.tz is None) != (element_inner.tz is None)
+        ):
+            return True
     rcat = _cmp_category(receiver_inner)
     ecat = _cmp_category(element_inner)
     if rcat is None or ecat is None:
@@ -1049,6 +1087,17 @@ _CAST_ALWAYS_PAIRS: frozenset[tuple[str, str]] = frozenset(
 CastVerdict = Literal["always", "value-dependent", "never"]
 
 
+# Casts polars 2.x additionally rejects in both strict modes (probed 2.1.0):
+# numeric -> Categorical / Enum, Categorical / Enum -> integer, any flat
+# scalar -> List, and String -> Date / Datetime / Time (use ``str.to_*``).
+_CAST_INVALID_PAIRS_2X: frozenset[tuple[str, str]] = _CAST_INVALID_PAIRS | frozenset(
+    {(s, t) for s in ("int", "float") for t in ("cat", "enum")}
+    | {(s, "int") for s in ("cat", "enum")}
+    | {(s, "list") for s in ("int", "float", "str", "bool")}
+    | {("str", t) for t in ("date", "datetime", "time")}
+)
+
+
 def _cast_verdict(source_inner: DataType, target_inner: DataType) -> CastVerdict:
     """Classify ``source.cast(target)`` — see ``CastVerdict``.
 
@@ -1114,7 +1163,10 @@ def _cast_verdict(source_inner: DataType, target_inner: DataType) -> CastVerdict
         if time_unit_refines(source_inner.unit, target_inner.unit):
             return "value-dependent"
         return "always"
-    if (scat, tcat) in _CAST_INVALID_PAIRS:
+    invalid_pairs = (
+        _CAST_INVALID_PAIRS_2X if polars_profile().strict_casts_2x else _CAST_INVALID_PAIRS
+    )
+    if (scat, tcat) in invalid_pairs:
         return "never"
     if (scat, tcat) in _CAST_ALWAYS_PAIRS:
         return "always"
@@ -3184,7 +3236,66 @@ def _schema_definition_warning(schema_name: str, schema_registry: SchemaRegistry
     )
 
 
-class ExpressionAnalyzer(ast.NodeVisitor):
+class _RemovedApiCheck:
+    """pple-removed-api reporting shared by the expression and body analyzers."""
+
+    errors: list[str]
+    _reported_removed: set[tuple[int, int, str]]
+
+    def _check_removed_api(self, kind: str, method: str, node: ast.Call) -> bool:
+        """pple-removed-api for a method / keyword argument polars 2.0 removed.
+
+        ``kind`` is the receiver kind keying ``REMOVED_2_0_METHODS`` /
+        ``REMOVED_2_0_KWARGS`` (``"frame"``, ``"group_by"``, ``"expr"`` or a
+        namespace name). Silent under the 1.x profile, where these are only
+        deprecated. Returns True when the METHOD itself is removed — the
+        caller then stops analyzing the call (one clear error; the result
+        degrades) — and False otherwise, including when only a keyword
+        argument was flagged (the call's shape is unaffected).
+        """
+        if not polars_profile().removed_2_0_methods:
+            return False
+        method_hint = REMOVED_2_0_METHODS.get((kind, method))
+        if kind == "group_by":
+            call_desc = f"group_by(...).{method}()"
+        elif kind in ("frame", "expr"):
+            call_desc = f".{method}()"
+        else:
+            call_desc = f".{kind}.{method}()"
+        if method_hint is not None:
+            self._report_removed(
+                node, method, f"`{call_desc}` was removed in polars 2.0; {method_hint}"
+            )
+            return True
+        for kw in node.keywords:
+            kw_hint = REMOVED_2_0_KWARGS.get((kind, method), {}).get(kw.arg or "")
+            if kw_hint is not None:
+                self._report_removed(
+                    node,
+                    f"{method}:{kw.arg}",
+                    f"the `{kw.arg}=` argument of `{call_desc}` was removed in polars 2.0; {kw_hint}",
+                )
+            if kind == "frame" and method == "join" and kw.arg == "how":
+                how = _str_constant(kw.value)
+                if how in REMOVED_2_0_JOIN_HOW:
+                    self._report_removed(
+                        node,
+                        "join:how",
+                        f'`join(how="{how}")` was removed in polars 2.0; {REMOVED_2_0_JOIN_HOW[how]}',
+                    )
+        return False
+
+    def _report_removed(self, node: ast.Call, key: str, message: str) -> None:
+        dedup = (node.lineno, node.col_offset, key)
+        if dedup in self._reported_removed:
+            return
+        self._reported_removed.add(dedup)
+        self.errors.append(
+            tag(REMOVED_API, f"{message} — calling it raises at runtime on polars 2.x")
+        )
+
+
+class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
     """Analyze expressions to infer their types and output column names."""
 
     def __init__(
@@ -3199,6 +3310,8 @@ class ExpressionAnalyzer(ast.NodeVisitor):
     ):
         self.current_frame = current_frame
         self.errors: list[str] = []
+        # (lineno, col_offset, what) already reported as pple-removed-api.
+        self._reported_removed: set[tuple[int, int, str]] = set()
         # Pandera schema registry, passed in by the body analyzer so a pple-undeclared-column
         # island column-not-found can build its quick-fix object (Batch B,
         # Request 2). ``None`` when standalone — the fix is simply omitted.
@@ -3527,8 +3640,15 @@ class ExpressionAnalyzer(ast.NodeVisitor):
             Enum,
             Null,
         ),
-        "cum_min": (Utf8, ListT, Array, Struct, Null),
-        "cum_max": (Utf8, ListT, Array, Struct, Null),
+        # Binary probed on 1.44.2 (InvalidOperationError).
+        "cum_min": (Utf8, Binary, ListT, Array, Struct, Null),
+        "cum_max": (Utf8, Binary, ListT, Array, Struct, Null),
+    }
+    # polars 2.x (probed 2.1.0): cum_min / cum_max accept String and Binary.
+    _CUM_INVALID_RECEIVERS_2X: dict[str, tuple[type[DataType], ...]] = {
+        **_CUM_INVALID_RECEIVERS,
+        "cum_min": (ListT, Array, Struct, Null),
+        "cum_max": (ListT, Array, Struct, Null),
     }
 
     # Probed-valid non-preserving cells. cum_sum upcasts narrow ints to
@@ -3663,6 +3783,20 @@ class ExpressionAnalyzer(ast.NodeVisitor):
         # entropy is the aggregating member: it rejects String/Boolean/
         # Null too, yet accepts temporals/Decimal/Categorical/Enum.
         "entropy": (Utf8, Binary, Boolean, ListT, Array, Struct, Null),
+    }
+    # polars 2.x matrix (probed 2.1.0): log / log10 / log1p / exp stopped
+    # casting non-numeric receivers into Float64, and entropy rejects the
+    # temporals and Categorical / Enum but now accepts Boolean. sqrt / cbrt
+    # are unchanged.
+    _FLOAT_RETURN_INVALID_RECEIVERS_2X: dict[str, tuple[type[DataType], ...]] = {
+        **_FLOAT_RETURN_INVALID_RECEIVERS,
+        **{
+            method: (Utf8, Binary, Date, Datetime, Duration, Time, Categorical, Enum)
+            + (ListT, Array, Struct, Null)
+            for method in ("log", "log10", "log1p", "exp")
+        },
+        "entropy": (Utf8, Binary, Date, Datetime, Duration, Time, Categorical, Enum)
+        + (ListT, Array, Struct, Null),
     }
 
     # Shift-like methods: receiver dtype, but head positions become NULL.
@@ -3882,6 +4016,26 @@ class ExpressionAnalyzer(ast.NodeVisitor):
             right_inner = right_type.inner if isinstance(right_type, Nullable) else right_type
             result: DataType = Boolean()
             if (
+                polars_profile().strict_bool_int_logic
+                and left_inner is not None
+                and right_inner is not None
+                and {_arith_category(left_inner), _arith_category(right_inner)} == {"bool", "num"}
+                and type(left_inner if not isinstance(left_inner, Boolean) else right_inner)
+                in INTEGER_DTYPES
+            ):
+                # Probed 2.1.0: Boolean x integer logic raises ComputeError
+                # (1.x computed bitwise on the integer promotion).
+                self.errors.append(
+                    tag(
+                        INCOMPATIBLE_OPERANDS,
+                        f"bitwise/logical operation between {left_inner} and "
+                        f"{right_inner} is not supported on polars 2.x — polars "
+                        f"raises ComputeError at runtime; cast the integer to "
+                        f"Boolean (or the Boolean to an integer) first",
+                    )
+                )
+                return alias, None
+            if (
                 left_inner is not None
                 and right_inner is not None
                 and type(left_inner) in INTEGER_DTYPES
@@ -3950,6 +4104,11 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                 # precision even against an all-null literal (probed:
                 # Decimal(10,2) + None -> all-null Decimal(38,2)), so the
                 # Decimal arm owns those cells (issue #52).
+                struct_result = self._struct_arith_2x(
+                    inner_node, left_type, right_type, left_lit, right_lit
+                )
+                if struct_result is not None:
+                    return output_name, struct_result or None
                 has_null = isinstance(left_type, Null) or isinstance(right_type, Null)
                 has_decimal = isinstance(left_inner, Decimal) or isinstance(right_inner, Decimal)
                 if not has_null or has_decimal:
@@ -4626,8 +4785,8 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                     result = field_dtype
             elif method == "rename_fields":
                 # Probed (polars 1.41.2; issue #48): the new names are
-                # applied positionally to the existing fields. Length
-                # mismatches do NOT raise — fewer names truncate the struct
+                # applied positionally to the existing fields. On polars
+                # 1.x length mismatches do NOT raise — fewer names truncate the struct
                 # to the renamed prefix, surplus names are ignored — exactly
                 # ``zip`` semantics. Non-literal names or an unresolved
                 # receiver degrade to Unknown: keeping the original field
@@ -4640,7 +4799,24 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                     and isinstance(receiver_inner, Struct)
                     and not receiver_inner.open
                 ):
-                    # strict=False: zip-truncation IS the probed semantics.
+                    n_fields = len(receiver_inner.fields)
+                    if polars_profile().rename_fields_exact_count and len(new_names) != n_fields:
+                        # polars 2.x raises SchemaError instead of zipping
+                        # (probed 2.1.0, both fewer and surplus names).
+                        self.errors.append(
+                            tag(
+                                WRONG_NAMESPACE_DTYPE,
+                                f"struct.rename_fields: {len(new_names)} name(s) "
+                                f"for a struct with {n_fields} field(s) "
+                                f"({receiver_inner}) — polars 2.x raises "
+                                f"SchemaError at runtime; pass exactly one name per "
+                                f"field (drop fields first with `struct.field(...)` / "
+                                f"`pl.struct(...)`)",
+                            )
+                        )
+                        # One clear error; the column degrades silently.
+                        return Unknown()
+                    # strict=False: zip-truncation IS the probed 1.x semantics.
                     result = Struct(
                         dict(zip(new_names, receiver_inner.fields.values(), strict=False))
                     )
@@ -4652,6 +4828,100 @@ class ExpressionAnalyzer(ast.NodeVisitor):
         if receiver_is_nullable and not isinstance(result, (Nullable, Unknown)):
             return Nullable(result)
         return result
+
+    def _struct_arith_2x(
+        self,
+        node: ast.BinOp,
+        left_type: DataType,
+        right_type: DataType,
+        left_lit: int | float | None,
+        right_lit: int | float | None,
+    ) -> DataType | Literal[False] | None:
+        """Struct x non-struct arithmetic on polars 2.x (probed 2.1.0).
+
+        Each field resolves its own result with the other operand, exactly
+        like a column of the field's dtype would (literal fitting included:
+        a Float32 field + 1.5 stays Float32); any non-numeric field raises
+        InvalidOperationError. Returns ``None`` when the rule does not apply
+        (1.x profile, no closed Struct operand, Struct x Struct), ``False``
+        after reporting an error, else the result dtype.
+        """
+        if not polars_profile().struct_arith_per_field:
+            return None
+        left_inner = left_type.inner if isinstance(left_type, Nullable) else left_type
+        right_inner = right_type.inner if isinstance(right_type, Nullable) else right_type
+        struct_left = isinstance(left_inner, Struct)
+        if struct_left == isinstance(right_inner, Struct):
+            return None
+        struct, other = (left_inner, right_inner) if struct_left else (right_inner, left_inner)
+        assert isinstance(struct, Struct)
+        if struct.open:
+            return None
+        literal = right_lit if struct_left else left_lit
+        fields: dict[str, DataType] = {}
+        for name, field_type in struct.fields.items():
+            field_inner = field_type.inner if isinstance(field_type, Nullable) else field_type
+            if _arith_category(field_inner) not in ("num", "bool") and not isinstance(
+                field_inner, Decimal
+            ):
+                if isinstance(field_inner, Unknown):
+                    fields[name] = Unknown()
+                    continue
+                op_sym = _OP_SYMBOLS.get(type(node.op), "?")
+                self.errors.append(
+                    tag(
+                        INCOMPATIBLE_OPERANDS,
+                        f"cannot {op_sym} a struct with non-numeric field "
+                        f"'{name}' ({field_inner}) on polars 2.x — polars raises "
+                        f"InvalidOperationError at runtime; apply the arithmetic "
+                        f"to the numeric fields with `struct.with_fields(...)`",
+                    )
+                )
+                return False
+            field_operand, other_operand = field_inner, other
+            if literal is not None:
+                field_operand, other_operand = _fit_literal_operands(field_inner, other, literal)
+            verdict = (
+                _arith_verdict(node.op, field_operand, other_operand)
+                if struct_left
+                else _arith_verdict(node.op, other_operand, field_operand)
+            )
+            if isinstance(verdict, DataType):
+                fields[name] = _wrap_nullable_if_any(verdict, [field_type])
+            else:
+                fields[name] = Unknown()
+        return _wrap_nullable_if_any(Struct(fields), [left_type, right_type])
+
+    def _decimal_rounding_2x(
+        self, method: str, receiver_type: DataType, node: ast.Call
+    ) -> DataType:
+        """``round`` / ``floor`` / ``ceil`` result on polars 2.x (probed 2.1.0).
+
+        A Decimal receiver gains one digit of precision (capped at 38) when
+        the operation can carry into a new integer digit: ``round(n)`` with
+        ``n`` below the scale, ``floor`` / ``ceil`` with a non-zero scale.
+        Every other receiver keeps its dtype; an unreadable ``decimals``
+        degrades a Decimal result to Unknown.
+        """
+        nullable = isinstance(receiver_type, Nullable)
+        inner = receiver_type.inner if nullable else receiver_type
+        if not isinstance(inner, Decimal):
+            return receiver_type
+        if method == "round":
+            decimals_node = node.args[0] if node.args else None
+            for kw in node.keywords:
+                if kw.arg == "decimals":
+                    decimals_node = kw.value
+            decimals = 0 if decimals_node is None else self._const_int(decimals_node)
+            if decimals is None:
+                return Unknown()
+            widens = decimals < inner.scale
+        else:
+            widens = inner.scale > 0
+        if not widens:
+            return receiver_type
+        result: DataType = Decimal(min(38, inner.precision + 1), inner.scale)
+        return Nullable(result) if nullable else result
 
     def _not_dtype(self, receiver_type: DataType | None, *, op_desc: str) -> DataType | None:
         """Result dtype of ``~expr`` / ``Expr.not_()`` (issue #72).
@@ -5189,6 +5459,8 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                     )
                     # One clear error; the output column degrades to Unknown.
                     return col_name, None
+            if self._check_removed_api(ns, method, node):
+                return col_name, None
             # Struct.field needs the field name (positional arg) — pass the
             # whole call node so the dispatcher can look at it.
             ns_result = self._dispatch_namespace_method(ns, method, col_type, node)
@@ -5239,6 +5511,9 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                 )
             # Receiver wasn't recognised — bail out.
             return None
+
+        if self._check_removed_api("expr", method, node):
+            return receiver_name, None
 
         # ``is_in``: validate the element dtype against the receiver dtype
         # (issue #33) before falling through to the Boolean predicate path.
@@ -5364,9 +5639,12 @@ class ExpressionAnalyzer(ast.NodeVisitor):
         # receiver yields Float64.
         if method in self._FLOAT_RETURN_METHODS:
             inner = receiver_type.inner if isinstance(receiver_type, Nullable) else receiver_type
-            if inner is not None and isinstance(
-                inner, self._FLOAT_RETURN_INVALID_RECEIVERS[method]
-            ):
+            invalid = (
+                self._FLOAT_RETURN_INVALID_RECEIVERS_2X[method]
+                if polars_profile().strict_float_math_receivers
+                else self._FLOAT_RETURN_INVALID_RECEIVERS[method]
+            )
+            if inner is not None and isinstance(inner, invalid):
                 self.errors.append(
                     tag(
                         NON_NUMERIC_OPERAND,
@@ -5481,6 +5759,8 @@ class ExpressionAnalyzer(ast.NodeVisitor):
                                 )
                             )
                             return receiver_name, None
+            if method in ("round", "floor", "ceil") and polars_profile().decimal_widening:
+                return receiver_name, self._decimal_rounding_2x(method, receiver_type, node)
             return receiver_name, receiver_type
 
         # Cumulative reducers are strictly typed (issue #49) — see the
@@ -5488,10 +5768,15 @@ class ExpressionAnalyzer(ast.NodeVisitor):
         # dtype is a guaranteed runtime InvalidOperationError -> pple-non-numeric-operand and
         # the output degrades to Unknown; Unknown receivers stay silent.
         if method in self._CUM_INVALID_RECEIVERS and receiver_type is not None:
+            cum_invalid = (
+                self._CUM_INVALID_RECEIVERS_2X
+                if polars_profile().cum_minmax_strings
+                else self._CUM_INVALID_RECEIVERS
+            )
             inner = receiver_type.inner if isinstance(receiver_type, Nullable) else receiver_type
             if isinstance(inner, Unknown):
                 return receiver_name, receiver_type
-            if isinstance(inner, self._CUM_INVALID_RECEIVERS[method]):
+            if isinstance(inner, cum_invalid[method]):
                 self.errors.append(
                     tag(
                         NON_NUMERIC_OPERAND,
@@ -5591,6 +5876,20 @@ class ExpressionAnalyzer(ast.NodeVisitor):
         # min_samples=1).
         if method in self._ROLLING_FLOAT_METHODS and receiver_type is not None:
             inner = receiver_type.inner if isinstance(receiver_type, Nullable) else receiver_type
+            if (
+                method == "rolling_std"
+                and isinstance(inner, Duration)
+                and not polars_profile().duration_std
+            ):
+                # Probed 2.1.0: std on Duration was removed in polars 2.0.
+                self.errors.append(
+                    tag(
+                        NON_NUMERIC_OPERAND,
+                        f"{method}: operation not supported for dtype {inner} on "
+                        f"polars 2.x — polars raises InvalidOperationError at runtime",
+                    )
+                )
+                return receiver_name, None
             rolling_float: DataType = Float32() if isinstance(inner, Float32) else Float64()
             total = _rolling_min_samples_total(method, node, self._const_int)
             if method in ("rolling_std", "rolling_var"):
@@ -6014,7 +6313,7 @@ def _intersect_frame_types(a: FrameType, b: FrameType) -> FrameType:
     )
 
 
-class FunctionBodyAnalyzer(ast.NodeVisitor):
+class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
     """Analyze a function body to track DataFrame types."""
 
     def __init__(
@@ -6104,6 +6403,8 @@ class FunctionBodyAnalyzer(ast.NodeVisitor):
         # its laziness and inside ``_infer_agg_call``), and the warning must
         # fire once per source call, not once per analysis.
         self._warned_frame_calls: set[tuple[int, int, str]] = set()
+        # Same dedup for pple-removed-api: (lineno, col_offset, what).
+        self._reported_removed: set[tuple[int, int, str]] = set()
 
     def _note_schema_use(self, schema_name: str) -> None:
         """Flag pple-broken-schema-annotation when a body site references a runtime-broken schema.
@@ -6966,6 +7267,7 @@ class FunctionBodyAnalyzer(ast.NodeVisitor):
             # but flip ``is_lazy`` so downstream eager/lazy validation works.
             if method_name in ("collect", "collect_async", "collect_batches"):
                 receiver_type = self._infer_expr_type(receiver)
+                self._check_removed_api("frame", method_name, node)
                 if receiver_type is not None and not receiver_type.is_lazy:
                     self.errors.append(
                         tag(
@@ -7016,9 +7318,20 @@ class FunctionBodyAnalyzer(ast.NodeVisitor):
                 )
                 return None
 
+            # GroupBy shortcut methods removed in 2.0 (``group_by(...).count()``).
+            if (
+                isinstance(receiver, ast.Call)
+                and isinstance(receiver.func, ast.Attribute)
+                and receiver.func.attr in ("group_by", "group_by_dynamic", "rolling")
+                and self._check_removed_api("group_by", method_name, node)
+            ):
+                return None
+
             # Handle other DataFrame methods
             receiver_type = self._infer_expr_type(receiver)
             if receiver_type is not None:
+                if self._check_removed_api("frame", method_name, node):
+                    return None
                 self._validate_eager_lazy_method(method_name, receiver_type, node)
             if receiver_type:
                 # All of these helpers operate on column shape only; the
@@ -8684,10 +8997,32 @@ class FunctionBodyAnalyzer(ast.NodeVisitor):
             if kw.arg == "how" and isinstance(kw.value, ast.Constant):
                 if isinstance(kw.value.value, str):
                     how = kw.value.value
+        if (
+            how == "horizontal"
+            and polars_profile().removed_2_0_methods
+            and any(
+                kw.arg == "strict"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is False
+                for kw in node.keywords
+            )
+        ):
+            # Probed 2.1.0: ValueError — horizontal concat no longer pads.
+            self._report_removed(
+                node,
+                "concat:strict",
+                '`pl.concat(..., how="horizontal", strict=False)` was removed in '
+                'polars 2.0; use `how="horizontal_extend"` to pad shorter frames',
+            )
         try:
             if how == "vertical":
                 return concat_vertical(frames)
-            if how == "horizontal":
+            # ``horizontal_extend`` pads shorter frames with nulls (both
+            # majors; plain ``horizontal`` stopped padding in 2.0). Padding
+            # only happens on a height mismatch, which is data-dependent, so
+            # it is modeled like ``horizontal`` — the same leniency 1.x's
+            # padding ``horizontal`` always had.
+            if how in ("horizontal", "horizontal_extend"):
                 return concat_horizontal(frames)
             if how in ("diagonal", "diagonal_relaxed"):
                 return concat_diagonal(frames)

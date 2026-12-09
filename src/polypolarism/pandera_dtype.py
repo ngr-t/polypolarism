@@ -58,6 +58,7 @@ from polypolarism.compat.polars_api import (
     parse_int_shape,
     parse_time_unit,
 )
+from polypolarism.compat.profile import pandera_profile, polars_profile
 from polypolarism.types import (
     Array,
     Binary,
@@ -378,14 +379,18 @@ def _parse_annotated(node: ast.expr) -> tuple[DataType, bool] | None:
     # zone (issue #50); a ``None`` literal takes the polars default.
     # Anything else (wrong arity, non-literal arguments) is either that
     # runtime TypeError or unknowable — ``Unknown``.
+    # pandera >= 0.36 also accepts the unit alone (time zone defaults to
+    # None; probed) — whether that arity is legal for the target pandera is
+    # ``annotated_arity_error``'s call, so it is parsed unconditionally.
     if _is_pl_attr(head, "Datetime") and meta:
-        if len(meta) == 2 and isinstance(meta[1], ast.Constant):
-            unit = parse_time_unit(meta[0])
-            if unit is not None:
-                if meta[1].value is None:
-                    return Datetime(unit=unit), True
-                if isinstance(meta[1].value, str):
-                    return Datetime(tz=meta[1].value, unit=unit), True
+        unit = parse_time_unit(meta[0])
+        if unit is not None and len(meta) == 1:
+            return Datetime(unit=unit), True
+        if unit is not None and len(meta) == 2 and isinstance(meta[1], ast.Constant):
+            if meta[1].value is None:
+                return Datetime(unit=unit), True
+            if isinstance(meta[1].value, str):
+                return Datetime(tz=meta[1].value, unit=unit), True
         return Unknown(), True
 
     # ``Annotated[pl.Duration, "ms"]`` — the single positional argument is
@@ -401,10 +406,11 @@ def _parse_annotated(node: ast.expr) -> tuple[DataType, bool] | None:
     # by pandera (issue #65; probed: the 1-arg form is a TypeError, a
     # ``None`` literal takes the polars default — ``Annotated[pl.Decimal,
     # None, 4]`` -> Decimal(38, 4)).
+    # pandera >= 0.36 also accepts the precision alone (scale 0; probed).
     if _is_pl_attr(head, "Decimal") and meta:
-        if len(meta) == 2:
+        if len(meta) in (1, 2):
             precision = _decimal_annotated_arg(meta[0], default=38)
-            scale = _decimal_annotated_arg(meta[1], default=0)
+            scale = _decimal_annotated_arg(meta[1], default=0) if len(meta) == 2 else 0
             if precision is not None and scale is not None:
                 return Decimal(precision, scale), True
         return Unknown(), True
@@ -427,14 +433,17 @@ def _parse_annotated(node: ast.expr) -> tuple[DataType, bool] | None:
 
 
 # pandera's ``get_dtype_kwargs`` maps the ``Annotated[pl.<Dtype>, ...]``
-# metadata 1:1 onto the dtype class's ``__init__`` parameters and requires
+# metadata 1:1 onto the dtype class's ``__init__`` parameters (keyword-only
+# params like Array's ``width`` count too). Before pandera 0.36 it requires
 # EXACTLY all of them — ``len(metadata) != len(signature(cls).parameters)``
 # is a TypeError ("Annotation 'Array' requires all positional arguments
 # ['inner', 'shape', 'width']") raised the first time the schema is used
 # (``to_schema`` / ``validate`` / ``@pa.check_types``); the class statement
-# itself imports cleanly (probed: pandera 0.31.1). Parameter names per
-# head, probed via ``inspect.signature`` on polars 1.41.2 (keyword-only
-# params like Array's ``width`` count too):
+# itself imports cleanly (probed: pandera 0.31.1). pandera >= 0.36
+# (unionai-oss/pandera#2625) accepts any count from the REQUIRED parameters
+# up to all of them. Parameter names per head, probed via
+# ``inspect.signature`` on polars 1.41.2 / 2.1.0 — 2.0 dropped Array's
+# deprecated ``width`` and Categorical's ``ordering``:
 _ANNOTATED_PARAM_NAMES: dict[str, tuple[str, ...]] = {
     "List": ("inner",),
     "Array": ("inner", "shape", "width"),
@@ -445,6 +454,15 @@ _ANNOTATED_PARAM_NAMES: dict[str, tuple[str, ...]] = {
     "Enum": ("categories",),
     "Categorical": ("categories", "ordering"),
 }
+_ANNOTATED_PARAM_NAMES_2X: dict[str, tuple[str, ...]] = {
+    **_ANNOTATED_PARAM_NAMES,
+    "Array": ("inner", "shape"),
+    "Categorical": ("categories",),
+}
+# Leading parameters a lenient (>= 0.36) pandera still needs: every other
+# parameter has a default, but ``pl.Array`` cannot be built without a shape
+# (probed: ``Annotated[pl.Array, pl.Int64]`` fails on every combination).
+_ANNOTATED_REQUIRED_COUNT: dict[str, int] = {"Array": 2}
 
 
 def annotated_arity_error(annotation: ast.expr) -> str | None:
@@ -499,19 +517,31 @@ def annotated_arity_error(annotation: ast.expr) -> str | None:
         return None
     assert isinstance(head, ast.Attribute)
     name = head.attr
-    params = _ANNOTATED_PARAM_NAMES.get(name)
+    table = _ANNOTATED_PARAM_NAMES_2X if polars_profile().major >= 2 else _ANNOTATED_PARAM_NAMES
+    params = table.get(name)
     if params is None:
         if name not in _PL_DTYPE_MAP:
             return None
         params = ()
-    if len(meta) == len(params):
-        return None
     if not params:
         return (
             f"`Annotated[pl.{name}, ...]` has {len(meta)} metadata argument(s) "
             f"but `pl.{name}` takes none — pandera raises TypeError the first "
             f"time the schema is used; use bare `pl.{name}`"
         )
+    if pandera_profile().annotated_optional_params:
+        required = _ANNOTATED_REQUIRED_COUNT.get(name, 1)
+        if required <= len(meta) <= len(params):
+            return None
+        count = f"exactly {required}" if required == len(params) else f"{required} to {len(params)}"
+        return (
+            f"`Annotated[pl.{name}, ...]` has {len(meta)} metadata argument(s) but "
+            f"pandera accepts {count} ({', '.join(params)}) — TypeError the "
+            f"first time the schema is used; fix the arguments or use the call "
+            f"form `pl.{name}(...)`"
+        )
+    if len(meta) == len(params):
+        return None
     return (
         f"`Annotated[pl.{name}, ...]` has {len(meta)} metadata argument(s) but "
         f"pandera requires exactly {len(params)} ({', '.join(params)}) — "

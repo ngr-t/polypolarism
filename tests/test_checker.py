@@ -2,6 +2,8 @@
 
 import textwrap
 
+import pytest
+
 from polypolarism.analyzer import FunctionAnalysis
 from polypolarism.checker import (
     ExtraColumn,
@@ -942,6 +944,7 @@ class TestArrayCatEndToEnd:
             for e in result.errors
         )
 
+    @pytest.mark.polars1  # uses cat.get_categories (removed in polars 2.0)
     def test_cat_on_categorical_passes(self):
         source = self.HEADER + textwrap.dedent("""
             class CatsOut(pa.DataFrameModel):
@@ -3084,6 +3087,7 @@ class TestIssue52DecimalArithmeticEndToEnd:
         assert len(results) == 1
         assert results[0].passed is True, results[0].errors
 
+    @pytest.mark.polars1  # Decimal // Decimal is valid on polars 2.x
     def test_decimal_floordiv_flags_incompatible_operands(self):
         source = self.HEADER + textwrap.dedent(
             """

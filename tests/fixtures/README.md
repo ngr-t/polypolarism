@@ -5,6 +5,26 @@ the golden harness (`tests/test_fixtures.py`, see ADR-0002): adding a `.py`
 file IS adding a test, and its full diagnostic output is pinned in the
 `<name>.expected` golden next to it.
 
+## Version profiles (ADR-0011)
+
+Fixtures directly under `valid/` / `invalid/` / `warning/` are checked under
+the default — newest — profiles (polars 2.x, pandera >= 0.36). A fixture
+whose verdict depends on the version lives in a profile directory with the
+same three categories inside, checked under that profile (see
+`PROFILE_DIRS` in `tests/test_fixtures.py`):
+
+| Directory | Profiles |
+|---|---|
+| `polars1/` | polars 1.x, pandera >= 0.36 |
+| `polars1_pandera_pre036/` | polars 1.x, pandera < 0.36 |
+
+A version-divergent cell normally ships as a cross-profile twin: e.g.
+`invalid/removed_api.py` (2.x) and the docstring of its replacement fixture,
+or `polars1/valid/cat_get_categories.py` (1.x). Name the twin in each
+docstring. The runtime differential harness runs every directory, computing
+the static verdict under the profile of the *installed* polars / pandera, so
+a twin pair is cross-checked against whichever major CI installs.
+
 ## The pairing convention (ADR-0003)
 
 **Every inference rule ships a PAIR of fixtures:**
@@ -104,7 +124,7 @@ Rules with both sides present (valid twin -> invalid twin):
 | partition_by elements | `m14_partition_by` | `m14_partition_by_wrong_element` |
 | landmark dtypes | `dtype_enum`, `dtype_float16`, `dtype_int128`, `dtype_uint128` | `dtype_landmarks_wrong_declared` |
 | small-int / Float16 / 128-bit agg widths (N-5) | `small_int_float16_reductions` | `small_int_float16_reductions_wrong` |
-| grouped-context agg panic cells (N-5) | `small_int_float16_reductions` (the same cell in select context; grouped Float16 reductions, fixed in polars 1.43.2) | `uint128_grouped_product_panic` |
+| grouped-context agg panic cells (N-5) | `small_int_float16_reductions` (the same cell in select context; grouped Float16 reductions, fixed in polars 1.43.2) | `polars1/invalid/uint128_grouped_product_panic` (fixed in polars 2.2.0; 2.x twin `valid/uint128_grouped_product`) |
 | frame literals | `frame_literal` | `frame_literal_wrong_declared` |
 | pl expression constructors | `m6_pl_constructors` | `m6_pl_constructors_wrong_declared` |
 | variable annotations | `variable_annotation_basic`, `variable_annotation_chain` | `variable_annotation_wrong_downstream` |
