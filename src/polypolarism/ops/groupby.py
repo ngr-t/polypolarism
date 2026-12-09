@@ -154,8 +154,9 @@ TEMPORAL_TYPES = (Date, Datetime, Duration, Time)
 # catchable polars error class) when evaluated in a grouped context —
 # ``group_by().agg()`` and ``Expr.over`` windows — while the same expression
 # is fine as a whole-frame (select) reduction. Probed (polars 1.41.2 and
-# 1.44.2): product on UInt128 -> SchemaMismatch panic ("Expected list[i64],
-# got u128"). Every panic cell is width-preserving in select context, so
+# 1.44.2, 2.1.0): product on UInt128 -> SchemaMismatch panic ("Expected
+# list[i64], got u128"); polars 2.2.0 fixed it, so the cell is gated on
+# ``PolarsProfile.uint128_grouped_product_panics`` (1.x only). Every panic cell is width-preserving in select context, so
 # callers that only see the aggregation's OUTPUT dtype (the analyzer's
 # ``over`` branch) can check it against this table directly.
 #
@@ -194,6 +195,8 @@ def grouped_agg_always_null(func: AggFunction, dtype: DataType) -> DataType | No
 
 def grouped_agg_panics(func: AggFunction, dtype: DataType) -> bool:
     """True if ``func`` on ``dtype`` is a probed grouped-context panic cell."""
+    if not polars_profile().uint128_grouped_product_panics:
+        return False
     inner, _ = _unwrap_nullable(dtype)
     return isinstance(inner, GROUPED_PANIC_CELLS.get(func, ()))
 

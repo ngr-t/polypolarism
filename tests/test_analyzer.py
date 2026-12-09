@@ -12841,6 +12841,7 @@ class TestSmallIntLandmarkReductionContexts:
         assert analyzer.errors == [], analyzer.errors
         assert analyzer.var_types["out"].columns["avg"].dtype == Float16()
 
+    @pytest.mark.polars1
     def test_agg_product_uint128_errors(self):
         analyzer = _run_body(
             self._frame(UInt128()),
@@ -12849,6 +12850,7 @@ class TestSmallIntLandmarkReductionContexts:
         assert len(analyzer.errors) == 1, analyzer.errors
         assert "pple-groupby" in analyzer.errors[0], analyzer.errors
 
+    @pytest.mark.polars1
     def test_agg_chain_fallback_product_uint128_errors(self):
         # ``product().cast(...)`` routes through the chain fallback (the
         # expression analyser); the agg context must survive the re-entry.
@@ -12867,6 +12869,7 @@ class TestSmallIntLandmarkReductionContexts:
         assert analyzer.errors == [], analyzer.errors
         assert analyzer.var_types["out"].columns["a"].dtype == Float16()
 
+    @pytest.mark.polars1
     def test_over_product_uint128_errors(self):
         analyzer = _run_body(
             self._frame(UInt128()),

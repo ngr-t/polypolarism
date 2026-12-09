@@ -550,3 +550,24 @@ class TestStructArithmetic2x:
         on_2x = _analyze(self.FIELDS, body, polars=POLARS_2_X)
         assert any(e.startswith("[pple-incompatible-operands]") for e in on_2x.errors), on_2x.errors
         assert _analyze(self.FIELDS, body, polars=POLARS_1_X).errors == []
+
+
+# ---------------------------------------------------------------------------
+# Grouped product on UInt128: rust panic through 2.1, fixed in polars 2.2.0
+# (probed 1.44.2 / 2.1.0 panic, 2.2.0 OK). The 2.x profile follows current
+# polars — no false positive (ADR-0009), silence for 2.0/2.1.
+# ---------------------------------------------------------------------------
+class TestUInt128GroupedProduct:
+    FIELDS = "g: str\nv: pl.UInt128"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            'return df.group_by("g").agg(p=pl.col("v").product())',
+            'return df.select(p=pl.col("v").product().over("g"))',
+        ],
+    )
+    def test_panic_cell_on_1x_only(self, body: str) -> None:
+        on_1x = _analyze(self.FIELDS, body, polars=POLARS_1_X)
+        assert any(e.startswith("[pple-groupby]") for e in on_1x.errors), on_1x.errors
+        assert _analyze(self.FIELDS, body, polars=POLARS_2_X).errors == []

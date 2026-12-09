@@ -320,6 +320,7 @@ class TestSmallIntAndLandmarkReceivers:
         result = infer_agg_result_type(AggFunction.PRODUCT, UInt128(), context="select")
         assert result == UInt128()
 
+    @pytest.mark.polars1
     def test_product_uint128_agg_raises(self):
         # Probed (polars 1.41.2): group_by().agg(product) on UInt128 panics
         # in rust (SchemaMismatch "Expected list[i64], got u128").
@@ -350,6 +351,7 @@ class TestSmallIntAndLandmarkReceivers:
         result = infer_agg_result_type(func, Float16(), context="select")
         assert result == expected
 
+    @pytest.mark.polars1
     def test_uint128_grouped_product_panic_applies_to_nullable_receiver(self):
         with pytest.raises(GroupByTypeError):
             infer_agg_result_type(AggFunction.PRODUCT, Nullable(UInt128()), context="agg")
@@ -378,12 +380,14 @@ class TestSmallIntAndLandmarkReceivers:
         result = infer_agg_result_type(func, Float16(), context="agg")
         assert result == expected
 
+    @pytest.mark.polars1
     def test_default_context_is_agg(self):
         # The conservative default: an unspecified context must reject the
         # guaranteed-crash cells.
         with pytest.raises(GroupByTypeError):
             infer_agg_result_type(AggFunction.PRODUCT, UInt128())
 
+    @pytest.mark.polars1
     def test_infer_groupby_result_rejects_uint128_product(self):
         input_frame = FrameType({"g": Utf8(), "v": UInt128()})
         agg_exprs = [AggExpr(column="v", function=AggFunction.PRODUCT, alias="p")]

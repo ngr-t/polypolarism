@@ -67,6 +67,10 @@ class PolarsProfile:
     struct_arith_per_field: bool
     # ``cum_max`` / ``cum_min`` accept String and Binary on 2.x.
     cum_minmax_strings: bool
+    # Grouped ``product`` on UInt128 (``group_by().agg`` / ``over``) panics
+    # in rust through polars 2.1; fixed in 2.2.0. The 2.x profile follows
+    # current polars (ADR-0009), so 2.0/2.1 users get silence, not an error.
+    uint128_grouped_product_panics: bool
     # Methods removed in 2.0 (``melt``, ``with_row_count``,
     # ``cat.get_categories`` ...); calling one is an AttributeError.
     removed_2_0_methods: bool
@@ -86,6 +90,7 @@ POLARS_1_X = PolarsProfile(
     strict_casts_2x=False,
     struct_arith_per_field=False,
     cum_minmax_strings=False,
+    uint128_grouped_product_panics=True,
     removed_2_0_methods=False,
 )
 
@@ -103,6 +108,7 @@ POLARS_2_X = PolarsProfile(
     strict_casts_2x=True,
     struct_arith_per_field=True,
     cum_minmax_strings=True,
+    uint128_grouped_product_panics=False,
     removed_2_0_methods=True,
 )
 

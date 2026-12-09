@@ -37,6 +37,7 @@ identical source text, so no alias table can absorb them:
 | casts num→Categorical/Enum, Categorical/Enum→int, scalar→List, String→temporal | allowed | structural error (both strict modes) |
 | Struct × numeric arithmetic | one dtype for the whole struct | per-field supertype; non-numeric fields raise |
 | `concat(how="horizontal", strict=False)` | pads | ValueError |
+| grouped `product` on UInt128 (`agg` / `over`) | rust panic | panic through 2.1.0, fixed in 2.2.0 — modeled as valid |
 | ~40 deprecated methods / kwargs (`melt`, `with_row_count`, `cat.get_categories`, `join(join_nulls=)`, `how="outer"`, `rolling_*(min_periods=)` …) | work | `AttributeRemovedError` / `ArgumentRemovedError` |
 
 pandera changed independently: 0.36 (unionai-oss/pandera#2625) stopped
@@ -89,6 +90,12 @@ majority of current users.
    `Model.examples()` (JakobGM/patito#168, open). Validation works, so only
    the harness's input synthesis changed — it builds frames from
    `Model.example()` instead, on both majors.
+
+Minor releases inside a major can still move a cell (polars 2.2.0 fixed the
+UInt128 grouped-`product` panic that 2.1.0 still had). Profiles stay
+per-major and follow the newest release of that major: a cell fixed in a
+later minor is modeled as fixed (no false positive on current polars,
+ADR-0009), at the cost of silence for the older minors.
 
 ## Consequences
 

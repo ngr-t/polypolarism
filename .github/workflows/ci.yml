@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        polars: ["locked-1.x", "2.x"]
+        polars: ["1.x", "2.x"]
     steps:
       - uses: actions/checkout@v4
 
@@ -56,6 +56,12 @@ jobs:
 
       - name: Install dependencies (with runtime group)
         run: uv sync --dev --group runtime
+
+      # uv.lock is not committed, so `uv sync` resolves the newest polars;
+      # each leg pins its major explicitly.
+      - name: Install polars 1.x
+        if: matrix.polars == '1.x'
+        run: uv pip install "polars>=1.37,<2"
 
       - name: Install polars 2.x (+ pandera with polars 2 support)
         if: matrix.polars == '2.x'

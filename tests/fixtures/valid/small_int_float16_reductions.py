@@ -10,8 +10,8 @@ Probed (polars 1.41.2; Float16 grouped forms re-probed on 1.43.2/1.44.2):
 - Float16 keeps its width through every reduction, like Float32 — in
   ``select`` and, since polars 1.43.2, in grouped contexts too (through
   1.42 grouped mean/median/quantile on Float16 panicked in rust).
-- Grouped ``product`` on UInt128 still panics — see
-  ``invalid/uint128_grouped_product_panic``.
+- Grouped ``product`` on UInt128 panicked through polars 2.1 — see
+  ``polars1/invalid/uint128_grouped_product_panic`` / ``valid/uint128_grouped_product``.
 - Int128/UInt128 ``sum``/``min``/``max`` preserve the receiver width.
 
 The false-negative twin is ``invalid/small_int_float16_reductions_wrong``.
