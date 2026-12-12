@@ -2165,6 +2165,14 @@ def _agg_yields_column(node: ast.expr, *, str_is_col: bool = True) -> bool:
     return False
 
 
+def _quantile_list_arg(call: ast.Call) -> bool:
+    """True when ``Expr.quantile``'s ``quantile`` argument is a list / tuple
+    literal (issue #170): polars then returns ``List(<quantile dtype>)``
+    — one element per requested quantile, even for a one-element list
+    (probed, polars 1.41.2 and 2.2.0)."""
+    return isinstance(_call_arg(call, position=0, name="quantile"), (ast.List, ast.Tuple))
+
+
 def _rolling_min_samples_total(
     method: str,
     call: ast.Call,
@@ -3592,7 +3600,9 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                         col_name is not None
                         and agg_func_name in ("std", "var")
                         and _stdvar_ddof_zero(agg_node)
-                    ):
+                    ) or (agg_func_name == "quantile" and _quantile_list_arg(agg_node)):
+                        # A list-quantile (issue #170) raises in grouped
+                        # context — reported by the expression path.
                         col_name = None
                     elif col_name is None:
                         # Form 2: ``pl.<agg>("X")`` top-level shorthand —
@@ -6250,6 +6260,24 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             except GroupByTypeError as e:
                 self.errors.append(tag(GROUPBY, str(e)))
                 return receiver_name, receiver_type
+            if method == "quantile" and _quantile_list_arg(node):
+                # ``quantile([q1, ...])`` (issue #170): one value per
+                # requested quantile -> ``List(<scalar quantile dtype>)`` in
+                # select / with_columns. Grouped context (``agg``, the
+                # ``group_by().quantile([...])`` shorthand) raises SchemaError
+                # "expected expression of dtype 'numeric' for quantile, got
+                # 'list[f64]'" — eager and lazy, polars 1.41.2 and 2.2.0.
+                if self._in_agg_chain:
+                    self.errors.append(
+                        tag(
+                            GROUPBY,
+                            "quantile with a list of quantiles is not supported in "
+                            "group_by().agg() (polars raises SchemaError); "
+                            "aggregate one quantile per expression instead",
+                        )
+                    )
+                    return receiver_name, None  # type: ignore[return-value]
+                return receiver_name, ListT(result_type)
             if self._in_agg_chain and grouped_agg_always_null(agg_map[method], receiver_type):
                 self.warnings.append(_all_null_agg_warning(agg_map[method], receiver_type))
             # std/var with an explicit literal ``ddof=0`` are total on
