@@ -39,7 +39,7 @@ identical source text, so no alias table can absorb them:
 | `concat(how="horizontal", strict=False)` | pads | ValueError |
 | grouped `product` on UInt128 (`agg` / `over`) | rust panic | panic through 2.1.0, fixed in 2.2.0 — modeled as valid |
 | grouped `sum` on Date / Datetime / Time | all-null column | all-null through 2.1.0; InvalidOperationError since 2.2.0 |
-| `quantile` on Boolean | select raises; grouped yields all-null Boolean | same through 2.1.0; Float64 in every context since 2.2.0 |
+| `quantile` on Boolean | select raises; grouped yields all-null Boolean | same through 2.1.0; Float64 in expression contexts (select / agg / over) since 2.2.0 — frame-level `DataFrame.quantile` still yields all-null Boolean |
 | `str.from_code_point` (integer → String), `bin.find` / `bin.find_many` | AttributeError | added in 2.2.0 (absent under 1.x: `pple-removed-api`) |
 | ~40 deprecated methods / kwargs (`melt`, `with_row_count`, `cat.get_categories`, `join(join_nulls=)`, `how="outer"`, `rolling_*(min_periods=)` …) | work | `AttributeRemovedError` / `ArgumentRemovedError` |
 

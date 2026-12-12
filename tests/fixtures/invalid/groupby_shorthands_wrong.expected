@@ -1,0 +1,10 @@
+gb_sum_string: FAIL
+  error: [pple-groupby] Cannot apply sum to type Utf8: sum requires numeric type
+  error: [pple-return-type] Could not infer return type
+gb_mean_declared_int: FAIL
+  error: [pple-return-type] Column 'x' has type Float64, but declared type is Int64
+gb_all_declared_scalar: FAIL
+  error: [pple-return-type] Column 'x' has type List[Int64], but declared type is Int64
+gb_quantile_list: FAIL
+  error: [pple-groupby] quantile with a list of quantiles is not supported in group_by().agg() (polars raises SchemaError); aggregate one quantile per expression instead
+  error: [pple-return-type] Missing column 'x' of type Int64

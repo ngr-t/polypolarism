@@ -383,7 +383,7 @@ def _infer_float_reduction(
     for std/var/median in both contexts. NOT set for quantile, whose Boolean
     behaviour is asymmetric through polars 2.1 (select raises
     InvalidOperationError; grouped silently yields an all-null Boolean) — so
-    quantile keeps rejecting there; polars 2.2.0 made it Float64 in every
+    quantile keeps rejecting there; polars 2.2.0 made it Float64 in every expression
     context (``PolarsProfile.boolean_quantile_float64``).
     """
 

@@ -75,7 +75,7 @@ class PolarsProfile:
     # receiver -> String, and ``bin.find`` / ``bin.find_many``.
     str_from_code_point: bool
     bin_find: bool
-    # ``quantile`` on Boolean -> Float64 in every context on 2.2.0 (1.x and
+    # ``quantile`` on Boolean -> Float64 in every expression context on 2.2.0 (1.x and
     # 2.1 raise in select and yield an all-null Boolean when grouped).
     boolean_quantile_float64: bool
     # Grouped ``sum`` on Date / Datetime / Time raises on 2.2.0 like the

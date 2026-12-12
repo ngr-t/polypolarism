@@ -2173,6 +2173,29 @@ def _quantile_list_arg(call: ast.Call) -> bool:
     return isinstance(_call_arg(call, position=0, name="quantile"), (ast.List, ast.Tuple))
 
 
+# ``GroupBy`` / ``LazyGroupBy`` shorthand methods (issue #169; probed, polars
+# 1.41.2 and 2.2.0 — ``count`` is 1.x-only and reported as removed under 2.x
+# before reaching the shorthand model).
+_GROUPBY_SHORTHANDS: frozenset[str] = frozenset(
+    {
+        "all",
+        "count",
+        "first",
+        "head",
+        "last",
+        "len",
+        "max",
+        "mean",
+        "median",
+        "min",
+        "n_unique",
+        "quantile",
+        "sum",
+        "tail",
+    }
+)
+
+
 def _rolling_min_samples_total(
     method: str,
     call: ast.Call,
@@ -7561,6 +7584,15 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             ):
                 return None
 
+            # ``group_by(...).<agg>()`` shorthands (issue #169).
+            if (
+                method_name in _GROUPBY_SHORTHANDS
+                and isinstance(receiver, ast.Call)
+                and isinstance(receiver.func, ast.Attribute)
+                and receiver.func.attr == "group_by"
+            ):
+                return self._infer_groupby_shorthand(receiver, node, method_name)
+
             # Handle other DataFrame methods
             receiver_type = self._infer_expr_type(receiver)
             if receiver_type is not None:
@@ -8229,6 +8261,120 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             self.errors.append(tag(JOIN_KEY, str(e)))
             return None
 
+    def _infer_groupby_shorthand(
+        self, groupby_call: ast.Call, node: ast.Call, method: str
+    ) -> FrameType | None:
+        """``group_by(...).<method>(...)`` shorthands (issue #169).
+
+        polars implements each as ``agg(pl.all().<method>(...))`` over the
+        non-key columns, keys first (probed, polars 1.41.2 and 2.2.0, eager
+        and lazy). Modeled by synthesizing that ``agg`` call with one
+        ``pl.col(c).<method>(...)`` per non-key column and reusing
+        ``_infer_agg_call`` — so per-function inference, profile cells
+        (Boolean quantile, grouped temporal sum) and pple-groupby errors
+        apply unchanged. Exceptions: ``len`` / ``count`` (1.x) yield one
+        UInt32 column named ``name=`` / ``"len"`` / ``"count"``; ``all``
+        collects lists (bare ``pl.col``); ``head`` / ``tail`` keep every
+        column's spec. An open input stays open: its unknown extras are
+        aggregated too.
+        """
+        frame_expr = groupby_call.func.value  # type: ignore[attr-defined]
+        input_frame = self._infer_expr_type(frame_expr)
+        if input_frame is None:
+            return None
+        keys, complete = self._groupby_key_names(groupby_call)
+        if not complete:
+            self.warnings.append(_unmodeled_method_warning(f"group_by(...).{method}()", frame=True))
+            return None
+        if method in ("head", "tail"):
+            try:
+                result = infer_groupby_result(input_frame, keys, [])
+            except GroupByTypeError as e:
+                self.errors.append(tag(GROUPBY, str(e)))
+                return None
+            for name, spec in input_frame.columns.items():
+                if name not in keys:
+                    result.columns[name] = spec
+        else:
+
+            def pl_call(fn: str, args: list[ast.expr]) -> ast.Call:
+                return ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="pl", ctx=ast.Load()), attr=fn),
+                    args=args,
+                    keywords=[],
+                )
+
+            exprs: list[ast.expr] = []
+            if method in ("len", "count"):
+                out_name = self._const_str(_call_arg(node, position=0, name="name")) or method
+                alias = ast.Attribute(value=pl_call("len", []), attr="alias", ctx=ast.Load())
+                exprs.append(ast.Call(func=alias, args=[ast.Constant(out_name)], keywords=[]))
+            else:
+                for name in input_frame.columns:
+                    if name in keys:
+                        continue
+                    col = pl_call("col", [ast.Constant(name)])
+                    if method == "all":
+                        exprs.append(col)
+                    else:
+                        exprs.append(
+                            ast.Call(
+                                func=ast.Attribute(value=col, attr=method, ctx=ast.Load()),
+                                args=list(node.args),
+                                keywords=list(node.keywords),
+                            )
+                        )
+            synth = ast.Call(
+                func=ast.Attribute(value=groupby_call, attr="agg", ctx=ast.Load()),
+                args=exprs,
+                keywords=[],
+            )
+            for expr in exprs:
+                ast.copy_location(expr, node)
+            ast.fix_missing_locations(ast.copy_location(synth, node))
+            agg_result = self._infer_agg_call(groupby_call, synth)
+            if agg_result is None:
+                return None
+            result = agg_result
+        if input_frame.rest is not None and method not in ("len", "count"):
+            result.rest = input_frame.rest
+        return _lazy_like(result, input_frame)
+
+    def _groupby_key_names(self, groupby_call: ast.Call) -> tuple[list[str], bool]:
+        """``group_by(...)`` key names and whether EVERY key resolved.
+
+        Keys: positional strings, list/tuple of strings (or names bound to
+        such constants), and ``pl.col("a")`` / ``pl.col("a", "b")`` (issue
+        #169). An expression key (``pl.col("a") + 1``) or a ``**kwargs`` /
+        named-expression key leaves the key set incomplete.
+        """
+        keys: list[str] = []
+        complete = not groupby_call.keywords
+        for arg in groupby_call.args:
+            single = self._const_str(arg)
+            if single is not None:
+                keys.append(single)
+                continue
+            multi = self._const_str_list(arg)
+            if multi is None:
+                multi = self._resolve_plural_col(arg)
+            if multi is None and isinstance(arg, ast.Call) and len(arg.args) == 1:
+                col = arg.args[0]
+                if (
+                    isinstance(arg.func, ast.Attribute)
+                    and arg.func.attr == "col"
+                    and isinstance(arg.func.value, ast.Name)
+                    and arg.func.value.id == "pl"
+                    and not arg.keywords
+                    and _str_constant(col) is not None
+                ):
+                    multi = [_str_constant(col)]  # type: ignore[list-item]
+            if multi is None:
+                complete = False
+                continue
+            keys.extend(multi)
+        return keys, complete and bool(keys)
+
     def _infer_agg_call(self, groupby_receiver: ast.expr, node: ast.Call) -> FrameType | None:
         """Infer type of .group_by(...).agg(...) / .group_by_dynamic(...).agg(...) /
         .rolling(...).agg(...) calls.
@@ -8254,18 +8400,9 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         # Extract group keys
         keys: list[str] = []
         if grouper == "group_by":
-            for arg in groupby_receiver.args:
-                # ``group_by("a")`` and ``group_by("a", "b")`` (positional
-                # strings), plus ``group_by(["a", "b"])`` / ``group_by(("a",))``
-                # (list/tuple of strings) are all equivalent in polars.
-                # Names bound to such constants resolve too.
-                single = self._const_str(arg)
-                if single is not None:
-                    keys.append(single)
-                    continue
-                multi = self._const_str_list(arg)
-                if multi is not None:
-                    keys.extend(multi)
+            # ``group_by("a")`` / ``group_by("a", "b")`` / ``group_by(["a",
+            # "b"])`` / ``group_by(pl.col("a"))`` are all equivalent in polars.
+            keys, _ = self._groupby_key_names(groupby_receiver)
         else:
             # group_by_dynamic / rolling: first positional / ``index_column`` is the time axis.
             index_col: str | None = None
