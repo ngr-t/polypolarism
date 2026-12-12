@@ -187,6 +187,9 @@ GROUPED_ALL_NULL_TEMPORAL: dict[AggFunction, tuple[type[DataType], ...]] = {
 def grouped_agg_always_null(func: AggFunction, dtype: DataType) -> DataType | None:
     """Result dtype when (func, receiver) is a probed grouped all-null cell
     (issue #91) — ``Nullable(receiver)``; ``None`` for every other cell."""
+    if func is AggFunction.SUM and polars_profile().grouped_temporal_sum_raises:
+        # Probed 2.2.0: grouped temporal sum raises like the select form.
+        return None
     inner, _ = _unwrap_nullable(dtype)
     if isinstance(inner, GROUPED_ALL_NULL_TEMPORAL.get(func, ())):
         return Nullable(inner)
@@ -378,8 +381,10 @@ def _infer_float_reduction(
 
     ``bool_ok`` accepts a Boolean receiver -> Float64 (issue #126): probed
     for std/var/median in both contexts. NOT set for quantile, whose Boolean
-    behaviour is asymmetric (select raises InvalidOperationError; grouped
-    silently yields an all-null Boolean) — so quantile keeps rejecting.
+    behaviour is asymmetric through polars 2.1 (select raises
+    InvalidOperationError; grouped silently yields an all-null Boolean) — so
+    quantile keeps rejecting there; polars 2.2.0 made it Float64 in every
+    context (``PolarsProfile.boolean_quantile_float64``).
     """
 
     def _infer(dtype: DataType) -> DataType:
@@ -392,7 +397,9 @@ def _infer_float_reduction(
             return _wrap_nullable(_temporal_mean_like(inner), is_nullable or always_nullable)
         if isinstance(inner, TEMPORAL_TYPES):
             _reject_temporal(name, dtype)
-        if bool_ok and isinstance(inner, Boolean):
+        if isinstance(inner, Boolean) and (
+            bool_ok or (name == "quantile" and polars_profile().boolean_quantile_float64)
+        ):
             return _wrap_nullable(Float64(), is_nullable or always_nullable)
         if not isinstance(inner, NUMERIC_TYPES):
             raise GroupByTypeError(

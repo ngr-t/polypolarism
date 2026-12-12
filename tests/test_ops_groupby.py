@@ -494,7 +494,15 @@ class TestTemporalReceivers:
             infer_agg_result_type(func, dtype, context="select")
         assert str(dtype) in str(exc_info.value)
 
-    @pytest.mark.parametrize("func", [AggFunction.SUM, AggFunction.STD, AggFunction.VAR])
+    @pytest.mark.parametrize(
+        "func",
+        [
+            # grouped temporal sum raises since polars 2.2.0 (1.x-only cell)
+            pytest.param(AggFunction.SUM, marks=pytest.mark.polars1),
+            AggFunction.STD,
+            AggFunction.VAR,
+        ],
+    )
     @pytest.mark.parametrize("dtype", [Date(), Datetime(), Datetime(tz="UTC"), Time()], ids=str)
     def test_sum_std_var_on_non_duration_temporals_grouped_all_null(self, func, dtype):
         # ... while the GROUPED context silently succeeds with an

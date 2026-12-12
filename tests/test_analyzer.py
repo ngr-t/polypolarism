@@ -14637,6 +14637,7 @@ class TestGroupedAllNullTemporalAggs:
         results = analyze_source(source)
         assert any("pple-groupby" in str(e) for e in results[0].errors), results[0].errors
 
+    @pytest.mark.polars1
     def test_grouped_sum_datetime_direct_form_warns(self):
         source = textwrap.dedent(
             self._SCHEMA

@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Literal
 
 from polypolarism.compat.polars_api import (
+    ADDED_METHODS,
     AGG_SHORTHAND_NAMES,
     ARR_NAMESPACE_ELEMENT_RETURN,
     ARR_NAMESPACE_PRESERVING,
     ARR_NAMESPACE_RETURN,
     ARR_NAMESPACE_TO_LIST,
     BIN_NAMESPACE_RETURN,
+    BIN_NAMESPACE_RETURN_2_2,
     CAT_NAMESPACE_RETURN,
     CONTAINER_AGG_METHODS,
     DECIMAL_DEFAULT,
@@ -3243,7 +3245,8 @@ class _RemovedApiCheck:
     _reported_removed: set[tuple[int, int, str]]
 
     def _check_removed_api(self, kind: str, method: str, node: ast.Call) -> bool:
-        """pple-removed-api for a method / keyword argument polars 2.0 removed.
+        """pple-removed-api for a method / keyword argument polars 2.0 removed,
+        or a method (``ADDED_METHODS``) newer than the target polars version.
 
         ``kind`` is the receiver kind keying ``REMOVED_2_0_METHODS`` /
         ``REMOVED_2_0_KWARGS`` (``"frame"``, ``"group_by"``, ``"expr"`` or a
@@ -3253,15 +3256,26 @@ class _RemovedApiCheck:
         degrades) — and False otherwise, including when only a keyword
         argument was flagged (the call's shape is unaffected).
         """
-        if not polars_profile().removed_2_0_methods:
-            return False
-        method_hint = REMOVED_2_0_METHODS.get((kind, method))
+        profile = polars_profile()
         if kind == "group_by":
             call_desc = f"group_by(...).{method}()"
         elif kind in ("frame", "expr"):
             call_desc = f".{method}()"
         else:
             call_desc = f".{kind}.{method}()"
+        added = ADDED_METHODS.get((kind, method))
+        if added is not None and not getattr(profile, added[0]):
+            self._report_removed(
+                node,
+                method,
+                f"`{call_desc}` is not available in polars {profile.name} (added in "
+                f"polars {added[1]}) — calling it raises AttributeError at runtime",
+                suffix=False,
+            )
+            return True
+        if not profile.removed_2_0_methods:
+            return False
+        method_hint = REMOVED_2_0_METHODS.get((kind, method))
         if method_hint is not None:
             self._report_removed(
                 node, method, f"`{call_desc}` was removed in polars 2.0; {method_hint}"
@@ -3285,14 +3299,16 @@ class _RemovedApiCheck:
                     )
         return False
 
-    def _report_removed(self, node: ast.Call, key: str, message: str) -> None:
+    def _report_removed(
+        self, node: ast.Call, key: str, message: str, *, suffix: bool = True
+    ) -> None:
         dedup = (node.lineno, node.col_offset, key)
         if dedup in self._reported_removed:
             return
         self._reported_removed.add(dedup)
-        self.errors.append(
-            tag(REMOVED_API, f"{message} — calling it raises at runtime on polars 2.x")
-        )
+        if suffix:
+            message = f"{message} — calling it raises at runtime on polars 2.x"
+        self.errors.append(tag(REMOVED_API, message))
 
 
 class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
@@ -4598,8 +4614,14 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
 
         if namespace == "bin":
             result = self._BIN_RETURN.get(method)
+            if result is None and polars_profile().bin_find:
+                result = BIN_NAMESPACE_RETURN_2_2.get(method)
         elif namespace == "str":
-            if method == "to_datetime":
+            if method == "from_code_point":
+                # Integer receiver -> String (polars 2.2.0); the receiver
+                # gate in ``_analyze_method_chain`` already checked the dtype.
+                result = Utf8() if polars_profile().str_from_code_point else None
+            elif method == "to_datetime":
                 # The output tz depends on the arguments (issue #50
                 # collateral): default naive, ``time_zone=`` literal sets
                 # the tz, a format literal containing ``%z`` is probed to
@@ -5443,9 +5465,27 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             # the namespace's accepted set is a guaranteed runtime
             # InvalidOperationError. Unknown / unresolved receivers stay
             # silent; valid receivers fall through to dispatch unchanged.
+            code_point = (
+                ns == "str" and method == "from_code_point" and polars_profile().str_from_code_point
+            )
             if col_type is not None and not _base_is_unknown(col_type):
                 base = col_type.inner if isinstance(col_type, Nullable) else col_type
-                if not isinstance(base, _NAMESPACE_VALID_DTYPES[ns]):
+                if code_point:
+                    # ``str.from_code_point`` (polars 2.2.0) is the one
+                    # ``.str`` method whose receiver is an integer column
+                    # (probed: float / String / Boolean raise).
+                    if not isinstance(base, (*INTEGER_DTYPES, Null)):
+                        subject = f"column '{col_name}'" if col_name else "the receiver expression"
+                        self.errors.append(
+                            tag(
+                                WRONG_NAMESPACE_DTYPE,
+                                f"`.str.from_code_point()` requires an integer column, "
+                                f"but {subject} is {col_type} — polars raises "
+                                f"InvalidOperationError at runtime",
+                            )
+                        )
+                        return col_name, None
+                elif not isinstance(base, _NAMESPACE_VALID_DTYPES[ns]):
                     subject = f"column '{col_name}'" if col_name else "the receiver expression"
                     runtime_error = _NAMESPACE_RUNTIME_ERROR.get(ns, "InvalidOperationError")
                     self.errors.append(

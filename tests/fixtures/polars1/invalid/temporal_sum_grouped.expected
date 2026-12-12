@@ -1,0 +1,3 @@
+sum_on_datetime_grouped: FAIL
+  error: [pple-return-type] Column 'total' has type Datetime[ms, UTC]?, but declared type is Datetime[ms, UTC]
+  warning: [pplw-all-null-aggregation] sum on Datetime[ms, UTC] in a grouped context always yields an all-null column (probed; the same reduction raises in a plain select) — this is probably not intended

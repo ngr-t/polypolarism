@@ -1,0 +1,4 @@
+str_find: OK
+bin_find: OK
+code_points: OK
+boolean_quantile: OK

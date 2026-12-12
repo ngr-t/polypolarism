@@ -4,7 +4,7 @@ var_on_duration: FAIL
   error: [pple-groupby] Cannot apply var to type Duration[ns]: var is not supported for this temporal type at runtime (polars 2.x)
   error: [pple-return-type] Could not infer return type
 sum_on_datetime_grouped: FAIL
-  error: [pple-return-type] Column 'total' has type Datetime[ms, UTC]?, but declared type is Datetime[ms, UTC]
-  warning: [pplw-all-null-aggregation] sum on Datetime[ms, UTC] in a grouped context always yields an all-null column (probed; the same reduction raises in a plain select) — this is probably not intended
+  error: [pple-groupby] Cannot apply sum to type Datetime[ms, UTC]: sum is not supported for this temporal type at runtime (polars 2.x)
+  error: [pple-return-type] Could not infer return type
 std_on_datetime_select: FAIL
   error: [pple-groupby] Cannot apply std to type Datetime[ms, UTC]: std is not supported for this temporal type at runtime (polars 2.x)

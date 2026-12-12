@@ -7,9 +7,10 @@ Pins both failure families probed on polars 1.41.2:
   validation rejects the unit mismatch too).
 - The genuinely-invalid temporal cells stay pple-groupby: ``var`` on Duration
   raises InvalidOperationError in both contexts; ``sum``/``std`` on
-  Datetime raise as whole-frame reductions, while their grouped forms
-  silently yield an unconditionally all-null column — the non-nullable
-  declared output makes the runtime side fail validation there.
+  Datetime raise as whole-frame reductions. Grouped ``std`` silently yields
+  an unconditionally all-null column — the non-nullable declared output
+  makes the runtime side fail validation there. Grouped ``sum`` raises too
+  since polars 2.2.0 (1.x twin: ``polars1/invalid/temporal_sum_grouped``).
 """
 
 import pandera.polars as pa
@@ -53,9 +54,8 @@ class SumOut(pa.DataFrameModel):
 
 
 def sum_on_datetime_grouped(df: DataFrame[Sessions]) -> DataFrame[SumOut]:
-    # ERROR: grouped sum on Datetime never raises at runtime — it silently
-    # yields an all-null column of the receiver dtype (probed 1.41.2); the
-    # non-nullable declared output catches it at validation time.
+    # ERROR: grouped sum on Datetime raises InvalidOperationError like the
+    # select form (probed 2.2.0; through 2.1 it yielded an all-null column).
     return df.group_by("device").agg(pl.col("started_at").sum().alias("total"))
 
 
