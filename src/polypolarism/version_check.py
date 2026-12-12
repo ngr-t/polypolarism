@@ -84,7 +84,7 @@ def _leading_digits(s: str) -> int | None:
 # 2.x are supported; the detected major selects the analyzer's behavior
 # profile (``compat.profile``, ADR-0011). A new MAJOR release needs a
 # profile review before this constant crosses it.
-POLARS_LATEST_KNOWN = Version(2, 1, 0)
+POLARS_LATEST_KNOWN = Version(2, 2, 0)
 POLARS_FLOOR = Version(1, 37, 0)
 POLARS_SUPPORT_NOTE = (
     f"polypolarism supports polars >= {POLARS_FLOOR} "
