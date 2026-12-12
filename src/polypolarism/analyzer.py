@@ -8306,7 +8306,8 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
 
             exprs: list[ast.expr] = []
             if method in ("len", "count"):
-                out_name = self._const_str(_call_arg(node, position=0, name="name")) or method
+                name_arg = _call_arg(node, position=0, name="name")
+                out_name = (self._const_str(name_arg) if name_arg is not None else None) or method
                 alias = ast.Attribute(value=pl_call("len", []), attr="alias", ctx=ast.Load())
                 exprs.append(ast.Call(func=alias, args=[ast.Constant(out_name)], keywords=[]))
             else:
@@ -8359,16 +8360,16 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             if multi is None:
                 multi = self._resolve_plural_col(arg)
             if multi is None and isinstance(arg, ast.Call) and len(arg.args) == 1:
-                col = arg.args[0]
+                col_name = _str_constant(arg.args[0])
                 if (
-                    isinstance(arg.func, ast.Attribute)
+                    col_name is not None
+                    and isinstance(arg.func, ast.Attribute)
                     and arg.func.attr == "col"
                     and isinstance(arg.func.value, ast.Name)
                     and arg.func.value.id == "pl"
                     and not arg.keywords
-                    and _str_constant(col) is not None
                 ):
-                    multi = [_str_constant(col)]  # type: ignore[list-item]
+                    multi = [col_name]
             if multi is None:
                 complete = False
                 continue
