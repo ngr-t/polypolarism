@@ -1,0 +1,16 @@
+gb_sum: OK
+gb_max: OK
+gb_min: OK
+gb_first: OK
+gb_last: OK
+gb_mean: OK
+gb_median: OK
+gb_quantile: OK
+gb_n_unique: OK
+gb_len: OK
+gb_len_named: OK
+gb_all: OK
+gb_head: OK
+gb_tail_col_key: OK
+gb_sum_lazy: OK
+gb_sum_lazy_return: OK

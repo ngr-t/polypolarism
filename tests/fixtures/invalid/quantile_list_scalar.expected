@@ -1,0 +1,8 @@
+quantile_list_scalar: FAIL
+  error: [pple-return-type] Column 'x' has type List[Float64], but declared type is Float64?
+quantile_list_in_agg: FAIL
+  error: [pple-groupby] quantile with a list of quantiles is not supported in group_by().agg() (polars raises SchemaError); aggregate one quantile per expression instead
+  error: [pple-return-type] Missing column 'x' of type List[Float64]?
+quantile_list_in_agg_kwarg: FAIL
+  error: [pple-groupby] quantile with a list of quantiles is not supported in group_by().agg() (polars raises SchemaError); aggregate one quantile per expression instead
+  via: column 'x': passed via Unknown

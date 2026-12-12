@@ -2000,6 +2000,202 @@ def _udf_list_wraps_in_agg(node: ast.expr) -> bool:
     return False
 
 
+# Expression methods that reduce a group to one value inside ``agg`` (issue
+# #168). Probed by calling every zero-arg ``Expr`` method in
+# ``group_by().agg()`` on polars 1.41.2 and 2.2.0 (``is_sorted`` is 2.x-only),
+# plus the arg-taking reducers (``quantile``, ``get(<int>)``, ``max_by`` ...).
+_AGG_REDUCING_METHODS: frozenset[str] = frozenset(
+    {
+        "all",
+        "any",
+        "approx_n_unique",
+        "approx_quantile",
+        "arg_max",
+        "arg_min",
+        "bitwise_and",
+        "bitwise_or",
+        "bitwise_xor",
+        "count",
+        "dot",
+        "entropy",
+        "first",
+        "has_nulls",
+        "implode",
+        "index_of",
+        "is_empty",
+        "is_sorted",
+        "item",
+        "kurtosis",
+        "last",
+        "len",
+        "lower_bound",
+        "max",
+        "max_by",
+        "mean",
+        "median",
+        "min",
+        "min_by",
+        "n_unique",
+        "nan_max",
+        "nan_min",
+        "null_count",
+        "product",
+        "quantile",
+        "skew",
+        "std",
+        "sum",
+        "upper_bound",
+        "var",
+    }
+)
+
+# Methods that turn an already-reduced (scalar) value back into a per-group
+# column, so ``agg`` list-wraps them (probed 1.41.2 / 2.2.0:
+# ``pl.col("x").sum().head(1)`` -> ``List(Int64)``). Other methods on a
+# scalar keep it scalar (``sum().abs()`` / ``.sort()`` / ``.cum_sum()``).
+_AGG_SCALAR_TO_COLUMN_METHODS: frozenset[str] = frozenset(
+    {"drop_nulls", "explode", "head", "over", "repeat_by", "unique"}
+)
+
+# Expression methods whose arguments are combined elementwise with the
+# receiver (``a.add(b)``): a column argument makes the result a column.
+_AGG_BINARY_METHODS: frozenset[str] = frozenset(
+    {
+        "add",
+        "and_",
+        "eq",
+        "eq_missing",
+        "floordiv",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "mod",
+        "mul",
+        "ne",
+        "ne_missing",
+        "or_",
+        "pow",
+        "sub",
+        "truediv",
+        "xor",
+    }
+)
+
+_EXPR_NAMESPACES: frozenset[str] = frozenset(
+    {"str", "dt", "list", "arr", "struct", "bin", "cat", "name", "meta"}
+)
+
+
+def _agg_yields_column(node: ast.expr, *, str_is_col: bool = True) -> bool:
+    """True when an ``agg(...)`` entry provably yields one value PER ROW of
+    the group, so polars implicitly list-aggregates it (issues #27/#86/#168).
+
+    ``False`` means "reduces to a scalar per group" OR "unknown" — both keep
+    the pre-#168 element dtype, so an unrecognised shape never gains a
+    spurious ``List`` wrap. Rules (probed, polars 1.41.2 and 2.2.0):
+
+    - ``pl.col(...)`` / a bare column-name string is a column; literals,
+      ``pl.lit`` and ``pl.<agg>(...)`` shorthands are scalars;
+    - a reducing method (``_AGG_REDUCING_METHODS``, ``str.join``) is a
+      scalar whatever its receiver; ``_AGG_SCALAR_TO_COLUMN_METHODS`` are a
+      column whatever theirs; every other method / namespace method follows
+      its receiver;
+    - arithmetic / comparison / ``when-then-otherwise`` / horizontal
+      ``pl.<fn>(...)`` are a column when ANY operand is one (scalars
+      broadcast: ``pl.col("x").first() + pl.col("x")`` is a List).
+
+    ``str_is_col``: a bare string is a column name at the top level and in
+    ``pl.<fn>`` / ``when`` args, but a literal as a binary operand
+    (polars parses those with ``str_as_lit=True``).
+    """
+    if isinstance(node, ast.Constant):
+        return str_is_col and isinstance(node.value, str)
+    if isinstance(node, ast.UnaryOp):
+        return _agg_yields_column(node.operand, str_is_col=False)
+    if isinstance(node, ast.BinOp):
+        return _agg_yields_column(node.left, str_is_col=False) or _agg_yields_column(
+            node.right, str_is_col=False
+        )
+    if isinstance(node, ast.Compare):
+        return any(_agg_yields_column(n, str_is_col=False) for n in [node.left, *node.comparators])
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    method = node.func.attr
+    receiver = node.func.value
+    if isinstance(receiver, ast.Name) and receiver.id == "pl":
+        # Top-level ``pl.<fn>(...)``.
+        if method == "col":
+            return True
+        if method in ("lit", "len", "count") or agg_function_for(method) is not None:
+            return False
+        if method == "when":
+            return any(_agg_yields_column(a) for a in node.args)
+        if method in ("map_groups",):
+            return _udf_list_wraps_in_agg(node)
+        # Horizontal functions (``max_horizontal``, ``concat_list``,
+        # ``concat_str``, ``struct`` ...): elementwise over their inputs.
+        return any(_agg_yields_column(a) for a in node.args)
+    if method in ("map_elements", "map_batches"):
+        return _udf_list_wraps_in_agg(node)
+    if method in ("then", "otherwise"):
+        return _agg_yields_column(receiver) or any(_agg_yields_column(a) for a in node.args)
+    if method == "alias":
+        return _agg_yields_column(receiver)
+    if isinstance(receiver, ast.Attribute) and receiver.attr in _EXPR_NAMESPACES:
+        if receiver.attr == "str" and method in ("join", "concat"):
+            return False
+        if receiver.attr == "list" and method == "explode":
+            return True
+        return _agg_yields_column(receiver.value)
+    if method in _AGG_REDUCING_METHODS:
+        return False
+    if method == "get":
+        # ``get(<int>)`` picks one value; ``get([...])`` gathers a column.
+        idx = _call_arg(node, position=0, name="index")
+        return not (isinstance(idx, ast.Constant) and type(idx.value) is int) and (
+            _agg_yields_column(receiver)
+        )
+    if method in _AGG_SCALAR_TO_COLUMN_METHODS:
+        return True
+    if _agg_yields_column(receiver):
+        return True
+    if method in _AGG_BINARY_METHODS:
+        return any(_agg_yields_column(a, str_is_col=False) for a in node.args)
+    return False
+
+
+def _quantile_list_arg(call: ast.Call) -> bool:
+    """True when ``Expr.quantile``'s ``quantile`` argument is a list / tuple
+    literal (issue #170): polars then returns ``List(<quantile dtype>)``
+    — one element per requested quantile, even for a one-element list
+    (probed, polars 1.41.2 and 2.2.0)."""
+    return isinstance(_call_arg(call, position=0, name="quantile"), (ast.List, ast.Tuple))
+
+
+# ``GroupBy`` / ``LazyGroupBy`` shorthand methods (issue #169; probed, polars
+# 1.41.2 and 2.2.0 — ``count`` is 1.x-only and reported as removed under 2.x
+# before reaching the shorthand model).
+_GROUPBY_SHORTHANDS: frozenset[str] = frozenset(
+    {
+        "all",
+        "count",
+        "first",
+        "head",
+        "last",
+        "len",
+        "max",
+        "mean",
+        "median",
+        "min",
+        "n_unique",
+        "quantile",
+        "sum",
+        "tail",
+    }
+)
+
+
 def _rolling_min_samples_total(
     method: str,
     call: ast.Call,
@@ -3427,7 +3623,9 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
                         col_name is not None
                         and agg_func_name in ("std", "var")
                         and _stdvar_ddof_zero(agg_node)
-                    ):
+                    ) or (agg_func_name == "quantile" and _quantile_list_arg(agg_node)):
+                        # A list-quantile (issue #170) raises in grouped
+                        # context — reported by the expression path.
                         col_name = None
                     elif col_name is None:
                         # Form 2: ``pl.<agg>("X")`` top-level shorthand —
@@ -3475,15 +3673,16 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         finally:
             self._in_agg_chain = prev_in_agg
         if chain_dtype is not None:
-            # Implicit list aggregation of UDF results (issue #86): a
-            # terminal ``map_elements`` / ``map_batches`` / ``pl.map_groups``
-            # inside ``agg`` is non-aggregating, so polars wraps its result
-            # per group — ``agg(x=pl.col("v").map_elements(f,
-            # return_dtype=pl.Float64))`` is ``List(Float64)`` at runtime.
-            # The check runs on the alias-stripped node; see
-            # ``_udf_list_wraps_in_agg`` for the probed matrix (including
-            # the ``returns_scalar=True`` scalar cases that stay unwrapped).
-            if _udf_list_wraps_in_agg(agg_node):
+            # Implicit list aggregation of non-reducing chains (issues #86 /
+            # #168): an entry whose top level does not reduce — elementwise
+            # arithmetic, ``str.*`` transforms, ``cast``, a terminal UDF
+            # (``map_elements`` / ``map_batches`` / ``pl.map_groups``, see
+            # ``_udf_list_wraps_in_agg``) — keeps one value per row, so
+            # polars wraps each group's values: ``agg(x=pl.col("v") + 1)``
+            # is ``List(Int64)`` at runtime. See ``_agg_yields_column``.
+            # An Unknown (unmodeled, already loudly degraded) result stays
+            # Unknown: the unmodeled call might itself be a reducer.
+            if not isinstance(chain_dtype, Unknown) and _agg_yields_column(agg_node):
                 chain_dtype = ListT(chain_dtype)
             # Anchor the AggExpr to the deepest pl.col so the column-existence
             # check elsewhere has a sensible source attribution; if there's no
@@ -6084,6 +6283,24 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             except GroupByTypeError as e:
                 self.errors.append(tag(GROUPBY, str(e)))
                 return receiver_name, receiver_type
+            if method == "quantile" and _quantile_list_arg(node):
+                # ``quantile([q1, ...])`` (issue #170): one value per
+                # requested quantile -> ``List(<scalar quantile dtype>)`` in
+                # select / with_columns. Grouped context (``agg``, the
+                # ``group_by().quantile([...])`` shorthand) raises SchemaError
+                # "expected expression of dtype 'numeric' for quantile, got
+                # 'list[f64]'" — eager and lazy, polars 1.41.2 and 2.2.0.
+                if self._in_agg_chain:
+                    self.errors.append(
+                        tag(
+                            GROUPBY,
+                            "quantile with a list of quantiles is not supported in "
+                            "group_by().agg() (polars raises SchemaError); "
+                            "aggregate one quantile per expression instead",
+                        )
+                    )
+                    return receiver_name, None  # type: ignore[return-value]
+                return receiver_name, ListT(result_type)
             if self._in_agg_chain and grouped_agg_always_null(agg_map[method], receiver_type):
                 self.warnings.append(_all_null_agg_warning(agg_map[method], receiver_type))
             # std/var with an explicit literal ``ddof=0`` are total on
@@ -7367,6 +7584,15 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             ):
                 return None
 
+            # ``group_by(...).<agg>()`` shorthands (issue #169).
+            if (
+                method_name in _GROUPBY_SHORTHANDS
+                and isinstance(receiver, ast.Call)
+                and isinstance(receiver.func, ast.Attribute)
+                and receiver.func.attr == "group_by"
+            ):
+                return self._infer_groupby_shorthand(receiver, node, method_name)
+
             # Handle other DataFrame methods
             receiver_type = self._infer_expr_type(receiver)
             if receiver_type is not None:
@@ -8035,6 +8261,121 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
             self.errors.append(tag(JOIN_KEY, str(e)))
             return None
 
+    def _infer_groupby_shorthand(
+        self, groupby_call: ast.Call, node: ast.Call, method: str
+    ) -> FrameType | None:
+        """``group_by(...).<method>(...)`` shorthands (issue #169).
+
+        polars implements each as ``agg(pl.all().<method>(...))`` over the
+        non-key columns, keys first (probed, polars 1.41.2 and 2.2.0, eager
+        and lazy). Modeled by synthesizing that ``agg`` call with one
+        ``pl.col(c).<method>(...)`` per non-key column and reusing
+        ``_infer_agg_call`` — so per-function inference, profile cells
+        (Boolean quantile, grouped temporal sum) and pple-groupby errors
+        apply unchanged. Exceptions: ``len`` / ``count`` (1.x) yield one
+        UInt32 column named ``name=`` / ``"len"`` / ``"count"``; ``all``
+        collects lists (bare ``pl.col``); ``head`` / ``tail`` keep every
+        column's spec. An open input stays open: its unknown extras are
+        aggregated too.
+        """
+        frame_expr = groupby_call.func.value  # type: ignore[attr-defined]
+        input_frame = self._infer_expr_type(frame_expr)
+        if input_frame is None:
+            return None
+        keys, complete = self._groupby_key_names(groupby_call)
+        if not complete:
+            self.warnings.append(_unmodeled_method_warning(f"group_by(...).{method}()", frame=True))
+            return None
+        if method in ("head", "tail"):
+            try:
+                result = infer_groupby_result(input_frame, keys, [])
+            except GroupByTypeError as e:
+                self.errors.append(tag(GROUPBY, str(e)))
+                return None
+            for name, spec in input_frame.columns.items():
+                if name not in keys:
+                    result.columns[name] = spec
+        else:
+
+            def pl_call(fn: str, args: list[ast.expr]) -> ast.Call:
+                return ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="pl", ctx=ast.Load()), attr=fn),
+                    args=args,
+                    keywords=[],
+                )
+
+            exprs: list[ast.expr] = []
+            if method in ("len", "count"):
+                name_arg = _call_arg(node, position=0, name="name")
+                out_name = (self._const_str(name_arg) if name_arg is not None else None) or method
+                alias = ast.Attribute(value=pl_call("len", []), attr="alias", ctx=ast.Load())
+                exprs.append(ast.Call(func=alias, args=[ast.Constant(out_name)], keywords=[]))
+            else:
+                for name in input_frame.columns:
+                    if name in keys:
+                        continue
+                    col = pl_call("col", [ast.Constant(name)])
+                    if method == "all":
+                        exprs.append(col)
+                    else:
+                        exprs.append(
+                            ast.Call(
+                                func=ast.Attribute(value=col, attr=method, ctx=ast.Load()),
+                                args=list(node.args),
+                                keywords=list(node.keywords),
+                            )
+                        )
+            synth = ast.Call(
+                func=ast.Attribute(value=groupby_call, attr="agg", ctx=ast.Load()),
+                args=exprs,
+                keywords=[],
+            )
+            for expr in exprs:
+                ast.copy_location(expr, node)
+            ast.fix_missing_locations(ast.copy_location(synth, node))
+            agg_result = self._infer_agg_call(groupby_call, synth)
+            if agg_result is None:
+                return None
+            result = agg_result
+        if input_frame.rest is not None and method not in ("len", "count"):
+            result.rest = input_frame.rest
+        return _lazy_like(result, input_frame)
+
+    def _groupby_key_names(self, groupby_call: ast.Call) -> tuple[list[str], bool]:
+        """``group_by(...)`` key names and whether EVERY key resolved.
+
+        Keys: positional strings, list/tuple of strings (or names bound to
+        such constants), and ``pl.col("a")`` / ``pl.col("a", "b")`` (issue
+        #169). An expression key (``pl.col("a") + 1``) or a ``**kwargs`` /
+        named-expression key leaves the key set incomplete.
+        """
+        keys: list[str] = []
+        complete = not groupby_call.keywords
+        for arg in groupby_call.args:
+            single = self._const_str(arg)
+            if single is not None:
+                keys.append(single)
+                continue
+            multi = self._const_str_list(arg)
+            if multi is None:
+                multi = self._resolve_plural_col(arg)
+            if multi is None and isinstance(arg, ast.Call) and len(arg.args) == 1:
+                col_name = _str_constant(arg.args[0])
+                if (
+                    col_name is not None
+                    and isinstance(arg.func, ast.Attribute)
+                    and arg.func.attr == "col"
+                    and isinstance(arg.func.value, ast.Name)
+                    and arg.func.value.id == "pl"
+                    and not arg.keywords
+                ):
+                    multi = [col_name]
+            if multi is None:
+                complete = False
+                continue
+            keys.extend(multi)
+        return keys, complete and bool(keys)
+
     def _infer_agg_call(self, groupby_receiver: ast.expr, node: ast.Call) -> FrameType | None:
         """Infer type of .group_by(...).agg(...) / .group_by_dynamic(...).agg(...) /
         .rolling(...).agg(...) calls.
@@ -8060,18 +8401,9 @@ class FunctionBodyAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         # Extract group keys
         keys: list[str] = []
         if grouper == "group_by":
-            for arg in groupby_receiver.args:
-                # ``group_by("a")`` and ``group_by("a", "b")`` (positional
-                # strings), plus ``group_by(["a", "b"])`` / ``group_by(("a",))``
-                # (list/tuple of strings) are all equivalent in polars.
-                # Names bound to such constants resolve too.
-                single = self._const_str(arg)
-                if single is not None:
-                    keys.append(single)
-                    continue
-                multi = self._const_str_list(arg)
-                if multi is not None:
-                    keys.extend(multi)
+            # ``group_by("a")`` / ``group_by("a", "b")`` / ``group_by(["a",
+            # "b"])`` / ``group_by(pl.col("a"))`` are all equivalent in polars.
+            keys, _ = self._groupby_key_names(groupby_receiver)
         else:
             # group_by_dynamic / rolling: first positional / ``index_column`` is the time axis.
             index_col: str | None = None

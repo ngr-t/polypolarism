@@ -1,0 +1,8 @@
+elementwise_scalar: FAIL
+  error: [pple-return-type] Column 'x' has type List[Int64], but declared type is Int64
+abs_scalar: FAIL
+  error: [pple-return-type] Column 'x' has type List[Int64], but declared type is Int64
+str_scalar: FAIL
+  error: [pple-return-type] Column 'x' has type List[Utf8], but declared type is Utf8
+over_scalar: FAIL
+  error: [pple-return-type] Column 'x' has type List[Int64], but declared type is Int64
