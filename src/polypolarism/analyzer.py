@@ -2000,6 +2000,171 @@ def _udf_list_wraps_in_agg(node: ast.expr) -> bool:
     return False
 
 
+# Expression methods that reduce a group to one value inside ``agg`` (issue
+# #168). Probed by calling every zero-arg ``Expr`` method in
+# ``group_by().agg()`` on polars 1.41.2 and 2.2.0 (``is_sorted`` is 2.x-only),
+# plus the arg-taking reducers (``quantile``, ``get(<int>)``, ``max_by`` ...).
+_AGG_REDUCING_METHODS: frozenset[str] = frozenset(
+    {
+        "all",
+        "any",
+        "approx_n_unique",
+        "approx_quantile",
+        "arg_max",
+        "arg_min",
+        "bitwise_and",
+        "bitwise_or",
+        "bitwise_xor",
+        "count",
+        "dot",
+        "entropy",
+        "first",
+        "has_nulls",
+        "implode",
+        "index_of",
+        "is_empty",
+        "is_sorted",
+        "item",
+        "kurtosis",
+        "last",
+        "len",
+        "lower_bound",
+        "max",
+        "max_by",
+        "mean",
+        "median",
+        "min",
+        "min_by",
+        "n_unique",
+        "nan_max",
+        "nan_min",
+        "null_count",
+        "product",
+        "quantile",
+        "skew",
+        "std",
+        "sum",
+        "upper_bound",
+        "var",
+    }
+)
+
+# Methods that turn an already-reduced (scalar) value back into a per-group
+# column, so ``agg`` list-wraps them (probed 1.41.2 / 2.2.0:
+# ``pl.col("x").sum().head(1)`` -> ``List(Int64)``). Other methods on a
+# scalar keep it scalar (``sum().abs()`` / ``.sort()`` / ``.cum_sum()``).
+_AGG_SCALAR_TO_COLUMN_METHODS: frozenset[str] = frozenset(
+    {"drop_nulls", "explode", "head", "over", "repeat_by", "unique"}
+)
+
+# Expression methods whose arguments are combined elementwise with the
+# receiver (``a.add(b)``): a column argument makes the result a column.
+_AGG_BINARY_METHODS: frozenset[str] = frozenset(
+    {
+        "add",
+        "and_",
+        "eq",
+        "eq_missing",
+        "floordiv",
+        "ge",
+        "gt",
+        "le",
+        "lt",
+        "mod",
+        "mul",
+        "ne",
+        "ne_missing",
+        "or_",
+        "pow",
+        "sub",
+        "truediv",
+        "xor",
+    }
+)
+
+_EXPR_NAMESPACES: frozenset[str] = frozenset(
+    {"str", "dt", "list", "arr", "struct", "bin", "cat", "name", "meta"}
+)
+
+
+def _agg_yields_column(node: ast.expr, *, str_is_col: bool = True) -> bool:
+    """True when an ``agg(...)`` entry provably yields one value PER ROW of
+    the group, so polars implicitly list-aggregates it (issues #27/#86/#168).
+
+    ``False`` means "reduces to a scalar per group" OR "unknown" — both keep
+    the pre-#168 element dtype, so an unrecognised shape never gains a
+    spurious ``List`` wrap. Rules (probed, polars 1.41.2 and 2.2.0):
+
+    - ``pl.col(...)`` / a bare column-name string is a column; literals,
+      ``pl.lit`` and ``pl.<agg>(...)`` shorthands are scalars;
+    - a reducing method (``_AGG_REDUCING_METHODS``, ``str.join``) is a
+      scalar whatever its receiver; ``_AGG_SCALAR_TO_COLUMN_METHODS`` are a
+      column whatever theirs; every other method / namespace method follows
+      its receiver;
+    - arithmetic / comparison / ``when-then-otherwise`` / horizontal
+      ``pl.<fn>(...)`` are a column when ANY operand is one (scalars
+      broadcast: ``pl.col("x").first() + pl.col("x")`` is a List).
+
+    ``str_is_col``: a bare string is a column name at the top level and in
+    ``pl.<fn>`` / ``when`` args, but a literal as a binary operand
+    (polars parses those with ``str_as_lit=True``).
+    """
+    if isinstance(node, ast.Constant):
+        return str_is_col and isinstance(node.value, str)
+    if isinstance(node, ast.UnaryOp):
+        return _agg_yields_column(node.operand, str_is_col=False)
+    if isinstance(node, ast.BinOp):
+        return _agg_yields_column(node.left, str_is_col=False) or _agg_yields_column(
+            node.right, str_is_col=False
+        )
+    if isinstance(node, ast.Compare):
+        return any(_agg_yields_column(n, str_is_col=False) for n in [node.left, *node.comparators])
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    method = node.func.attr
+    receiver = node.func.value
+    if isinstance(receiver, ast.Name) and receiver.id == "pl":
+        # Top-level ``pl.<fn>(...)``.
+        if method == "col":
+            return True
+        if method in ("lit", "len", "count") or agg_function_for(method) is not None:
+            return False
+        if method == "when":
+            return any(_agg_yields_column(a) for a in node.args)
+        if method in ("map_groups",):
+            return _udf_list_wraps_in_agg(node)
+        # Horizontal functions (``max_horizontal``, ``concat_list``,
+        # ``concat_str``, ``struct`` ...): elementwise over their inputs.
+        return any(_agg_yields_column(a) for a in node.args)
+    if method in ("map_elements", "map_batches"):
+        return _udf_list_wraps_in_agg(node)
+    if method in ("then", "otherwise"):
+        return _agg_yields_column(receiver) or any(_agg_yields_column(a) for a in node.args)
+    if method == "alias":
+        return _agg_yields_column(receiver)
+    if isinstance(receiver, ast.Attribute) and receiver.attr in _EXPR_NAMESPACES:
+        if receiver.attr == "str" and method in ("join", "concat"):
+            return False
+        if receiver.attr == "list" and method == "explode":
+            return True
+        return _agg_yields_column(receiver.value)
+    if method in _AGG_REDUCING_METHODS:
+        return False
+    if method == "get":
+        # ``get(<int>)`` picks one value; ``get([...])`` gathers a column.
+        idx = _call_arg(node, position=0, name="index")
+        return not (isinstance(idx, ast.Constant) and type(idx.value) is int) and (
+            _agg_yields_column(receiver)
+        )
+    if method in _AGG_SCALAR_TO_COLUMN_METHODS:
+        return True
+    if _agg_yields_column(receiver):
+        return True
+    if method in _AGG_BINARY_METHODS:
+        return any(_agg_yields_column(a, str_is_col=False) for a in node.args)
+    return False
+
+
 def _rolling_min_samples_total(
     method: str,
     call: ast.Call,
@@ -3475,15 +3640,16 @@ class ExpressionAnalyzer(_RemovedApiCheck, ast.NodeVisitor):
         finally:
             self._in_agg_chain = prev_in_agg
         if chain_dtype is not None:
-            # Implicit list aggregation of UDF results (issue #86): a
-            # terminal ``map_elements`` / ``map_batches`` / ``pl.map_groups``
-            # inside ``agg`` is non-aggregating, so polars wraps its result
-            # per group — ``agg(x=pl.col("v").map_elements(f,
-            # return_dtype=pl.Float64))`` is ``List(Float64)`` at runtime.
-            # The check runs on the alias-stripped node; see
-            # ``_udf_list_wraps_in_agg`` for the probed matrix (including
-            # the ``returns_scalar=True`` scalar cases that stay unwrapped).
-            if _udf_list_wraps_in_agg(agg_node):
+            # Implicit list aggregation of non-reducing chains (issues #86 /
+            # #168): an entry whose top level does not reduce — elementwise
+            # arithmetic, ``str.*`` transforms, ``cast``, a terminal UDF
+            # (``map_elements`` / ``map_batches`` / ``pl.map_groups``, see
+            # ``_udf_list_wraps_in_agg``) — keeps one value per row, so
+            # polars wraps each group's values: ``agg(x=pl.col("v") + 1)``
+            # is ``List(Int64)`` at runtime. See ``_agg_yields_column``.
+            # An Unknown (unmodeled, already loudly degraded) result stays
+            # Unknown: the unmodeled call might itself be a reducer.
+            if not isinstance(chain_dtype, Unknown) and _agg_yields_column(agg_node):
                 chain_dtype = ListT(chain_dtype)
             # Anchor the AggExpr to the deepest pl.col so the column-existence
             # check elsewhere has a sensible source attribution; if there's no
