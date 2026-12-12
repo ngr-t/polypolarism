@@ -571,3 +571,122 @@ class TestUInt128GroupedProduct:
         on_1x = _analyze(self.FIELDS, body, polars=POLARS_1_X)
         assert any(e.startswith("[pple-groupby]") for e in on_1x.errors), on_1x.errors
         assert _analyze(self.FIELDS, body, polars=POLARS_2_X).errors == []
+
+
+# ---------------------------------------------------------------------------
+# polars 2.2.0 cells (probed 1.44.2 / 2.1.0 / 2.2.0). The 2.x profile follows
+# the newest 2.x minor (ADR-0011), so 2.0/2.1 get silence on these cells.
+# ---------------------------------------------------------------------------
+class TestPolars22Cells:
+    FIELDS = (
+        "g: str\n"
+        "s: str\n"
+        "b: pl.Binary\n"
+        "cp: pl.UInt32\n"
+        "i8: pl.Int8\n"
+        "f: pl.Float64\n"
+        "bo: bool\n"
+        "date: pl.Date\n"
+        "dt: pl.Datetime\n"
+        "tm: pl.Time\n"
+        "dur: pl.Duration\n"
+        "ncp: pl.Int64 = pa.Field(nullable=True)"
+    )
+
+    @pytest.mark.parametrize("profile", [POLARS_1_X, POLARS_2_X], ids=["1x", "2x"])
+    @pytest.mark.parametrize(
+        ("expr", "expected"),
+        [
+            ('pl.col("s").str.find("l")', "UInt32?"),
+            ('pl.col("s").str.find_many(["l", "c"])', "List[UInt32]"),
+        ],
+    )
+    def test_str_find_on_every_version(self, profile, expr: str, expected: str) -> None:
+        a = _analyze(self.FIELDS, f"return df.select(x={expr})", polars=profile)
+        assert a.errors == [] and a.warnings == [], (a.errors, a.warnings)
+        assert _dtypes(a) == {"x": expected}
+
+    @pytest.mark.parametrize(
+        ("expr", "expected"),
+        [
+            ('pl.col("b").bin.find(b"d")', "UInt32?"),
+            ('pl.col("b").bin.find_many([b"d"])', "List[UInt32]"),
+            ('pl.col("cp").str.from_code_point()', "Utf8"),
+            ('pl.col("i8").str.from_code_point()', "Utf8"),
+            ('pl.col("ncp").str.from_code_point()', "Utf8?"),
+        ],
+    )
+    def test_new_in_2_2(self, expr: str, expected: str) -> None:
+        a = _analyze(self.FIELDS, f"return df.select(x={expr})", polars=POLARS_2_X)
+        assert a.errors == [] and a.warnings == [], (a.errors, a.warnings)
+        assert _dtypes(a) == {"x": expected}
+
+    @pytest.mark.parametrize("col", ["f", "s", "bo"])
+    def test_from_code_point_rejects_non_integer(self, col: str) -> None:
+        body = f'return df.select(x=pl.col("{col}").str.from_code_point())'
+        a = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert any(e.startswith("[pple-wrong-namespace-dtype]") for e in a.errors), a.errors
+        assert "integer" in a.errors[0]
+
+    def test_from_code_point_absent_on_1x(self) -> None:
+        # AttributeError on 1.x: the .str-on-integer error stays.
+        body = 'return df.select(x=pl.col("cp").str.from_code_point())'
+        a = _analyze(self.FIELDS, body, polars=POLARS_1_X)
+        assert any(e.startswith("[pple-wrong-namespace-dtype]") for e in a.errors), a.errors
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            'return df.select(x=pl.col("bo").quantile(0.5))',
+            'return df.group_by("g").agg(x=pl.col("bo").quantile(0.5))',
+            'return df.select(x=pl.col("bo").quantile(0.5).over("g"))',
+        ],
+    )
+    def test_boolean_quantile(self, body: str) -> None:
+        on_2x = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert on_2x.errors == [], on_2x.errors
+        assert _dtypes(on_2x)["x"] == "Float64"
+        on_1x = _analyze(self.FIELDS, body, polars=POLARS_1_X)
+        assert any(e.startswith("[pple-groupby]") for e in on_1x.errors), on_1x.errors
+
+    @pytest.mark.parametrize("col", ["date", "dt", "tm"])
+    @pytest.mark.parametrize(
+        "template",
+        [
+            'return df.group_by("g").agg(x=pl.col("{c}").sum())',
+            'return df.select(x=pl.col("{c}").sum().over("g"))',
+        ],
+        ids=["agg", "over"],
+    )
+    def test_grouped_temporal_sum(self, col: str, template: str) -> None:
+        body = template.format(c=col)
+        on_2x = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert any(e.startswith("[pple-groupby]") for e in on_2x.errors), on_2x.errors
+        if template.startswith("return df.group_by"):
+            # 1.x grouped agg: accepted with the all-null advisory (issue #91).
+            on_1x = _analyze(self.FIELDS, body, polars=POLARS_1_X)
+            assert on_1x.errors == [], on_1x.errors
+            assert any(w.startswith("[pplw-all-null-aggregation]") for w in on_1x.warnings)
+
+    @pytest.mark.parametrize("fn", ["std", "var"])
+    def test_grouped_temporal_std_var_still_all_null_on_2x(self, fn: str) -> None:
+        # Unchanged in 2.2.0 (probed): only sum moved to raising.
+        body = f'return df.group_by("g").agg(x=pl.col("date").{fn}())'
+        a = _analyze(self.FIELDS, body, polars=POLARS_2_X)
+        assert a.errors == [], a.errors
+        assert any(w.startswith("[pplw-all-null-aggregation]") for w in a.warnings)
+
+
+@pytest.mark.parametrize(
+    ("fields", "expr"),
+    [
+        ("b: pl.Binary", 'pl.col("b").bin.find(b"a")'),
+        ("b: pl.Binary", 'pl.col("b").bin.find_many([b"a"])'),
+        ("s: str", 'pl.col("s").str.from_code_point()'),
+    ],
+)
+def test_methods_added_in_2_2_absent_on_1x(fields: str, expr: str) -> None:
+    a = _analyze(fields, f"return df.select(x={expr})", polars=POLARS_1_X)
+    assert len(a.errors) == 1 and a.errors[0].startswith("[pple-removed-api]"), a.errors
+    assert "added in polars 2.2.0" in a.errors[0]
+    assert a.warnings == []

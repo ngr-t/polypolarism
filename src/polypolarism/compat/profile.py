@@ -71,6 +71,16 @@ class PolarsProfile:
     # in rust through polars 2.1; fixed in 2.2.0. The 2.x profile follows
     # current polars (ADR-0009), so 2.0/2.1 users get silence, not an error.
     uint128_grouped_product_panics: bool
+    # New in polars 2.2.0 (probed): ``str.from_code_point`` on an integer
+    # receiver -> String, and ``bin.find`` / ``bin.find_many``.
+    str_from_code_point: bool
+    bin_find: bool
+    # ``quantile`` on Boolean -> Float64 in every context on 2.2.0 (1.x and
+    # 2.1 raise in select and yield an all-null Boolean when grouped).
+    boolean_quantile_float64: bool
+    # Grouped ``sum`` on Date / Datetime / Time raises on 2.2.0 like the
+    # select form (1.x and 2.1 yield an all-null column).
+    grouped_temporal_sum_raises: bool
     # Methods removed in 2.0 (``melt``, ``with_row_count``,
     # ``cat.get_categories`` ...); calling one is an AttributeError.
     removed_2_0_methods: bool
@@ -91,6 +101,10 @@ POLARS_1_X = PolarsProfile(
     struct_arith_per_field=False,
     cum_minmax_strings=False,
     uint128_grouped_product_panics=True,
+    str_from_code_point=False,
+    bin_find=False,
+    boolean_quantile_float64=False,
+    grouped_temporal_sum_raises=False,
     removed_2_0_methods=False,
 )
 
@@ -109,6 +123,10 @@ POLARS_2_X = PolarsProfile(
     struct_arith_per_field=True,
     cum_minmax_strings=True,
     uint128_grouped_product_panics=False,
+    str_from_code_point=True,
+    bin_find=True,
+    boolean_quantile_float64=True,
+    grouped_temporal_sum_raises=True,
     removed_2_0_methods=True,
 )
 

@@ -74,7 +74,7 @@ UNDECLARED_COLUMN = "pple-undeclared-column"  # column not declared in the funct
 
 # Row polymorphism (C-14)
 ROWPOLY_NOT_PRESERVED = "pple-rowpoly-not-preserved"  # @rowpoly helper body provably drops the row variable — caller's extra columns are not preserved
-REMOVED_API = "pple-removed-api"  # method / keyword argument removed in the target polars version (2.0 removals, ADR-0011)
+REMOVED_API = "pple-removed-api"  # method / keyword argument absent from the target polars version (2.0 removals, or added in a later release; ADR-0011)
 
 
 # Warnings (pplw-*): inference is imprecise here, but the user can usually

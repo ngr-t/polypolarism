@@ -56,6 +56,7 @@ from polypolarism.types import (
     Int64,
     Int128,
     Null,
+    Nullable,
     Struct,
     Time,
     UInt8,
@@ -491,6 +492,12 @@ STR_NAMESPACE_RETURN: dict[str, DataType] = {
     "len_chars": UInt32(),
     "len_bytes": UInt32(),
     "count_matches": UInt32(),
+    # Searching: ``find`` yields null when the pattern is absent, so the
+    # result is always Nullable; ``find_many`` lists every match offset
+    # (empty list on no match). Probed 1.44.2 / 2.1.0 / 2.2.0 — 2.2.0 changed
+    # the offsets from bytes to characters, not the dtype.
+    "find": Nullable(UInt32()),
+    "find_many": ListT(UInt32()),
     # Splitting
     "split": ListT(Utf8()),
     # Parsing into temporal types. ``to_datetime`` is argument-dependent
@@ -881,6 +888,14 @@ BIN_NAMESPACE_RETURN: dict[str, DataType] = {
     "contains": Boolean(),
     "starts_with": Boolean(),
     "ends_with": Boolean(),
+}
+
+# ``bin.find`` / ``bin.find_many`` are new in polars 2.2.0 (AttributeError
+# before; probed). Same shapes as their ``str`` siblings. Gated on
+# ``PolarsProfile.bin_find``.
+BIN_NAMESPACE_RETURN_2_2: dict[str, DataType] = {
+    "find": Nullable(UInt32()),
+    "find_many": ListT(UInt32()),
 }
 
 
@@ -1277,4 +1292,14 @@ REMOVED_2_0_KWARGS: dict[tuple[str, str], dict[str, str]] = {
 REMOVED_2_0_JOIN_HOW: dict[str, str] = {
     "outer": 'use `how="full"`',
     "outer_coalesce": 'use `how="full", coalesce=True`',
+}
+
+# Methods ADDED in a later polars release, keyed like REMOVED_2_0_METHODS ->
+# the ``PolarsProfile`` field that enables them. Under a profile without the
+# field they do not exist (AttributeError, probed 1.44.2) and are reported
+# as pple-removed-api ("not available in the target polars version").
+ADDED_METHODS: dict[tuple[str, str], tuple[str, str]] = {
+    ("bin", "find"): ("bin_find", "2.2.0"),
+    ("bin", "find_many"): ("bin_find", "2.2.0"),
+    ("str", "from_code_point"): ("str_from_code_point", "2.2.0"),
 }
